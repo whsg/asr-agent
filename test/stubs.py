@@ -21,6 +21,10 @@ TEST_ENV = {
     "TRANSLATION_DEVICE": "auto",
     "TTS_DEVICE": "auto",
     "TRANSLATION_BACKEND": "qwen",
+    # The production default is llamacpp; the startup tests replace the
+    # in-process Translator, and test_llamacpp.py covers the server.
+    "TRANSLATION_ENGINE": "transformers",
+    "LLAMA_SPEC_TYPE": "",
     "STREAM_TTS": "1",
     "INTERIM_CAPTIONS": "0",
     "TTS_FIRST_CHUNK_CHARS": "40",

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ "${TRANSLATION_ENGINE:-transformers}" != "llamacpp" ]]; then
+if [[ "${TRANSLATION_ENGINE:-llamacpp}" != "llamacpp" ]]; then
     exec python bot.py "$@"
 fi
 

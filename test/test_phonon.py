@@ -97,8 +97,7 @@ def test_phonon_load_error_explains_gated_model(phonon, monkeypatch):
         phonon.PhononSynthesizer().load()
 
 
-def test_phonon_is_selectable_and_runs_on_cpu_scheduler(phonon, monkeypatch):
-    monkeypatch.setattr(phonon, "TTS_BACKEND", "phonon")
+def test_phonon_is_the_tts_and_runs_on_cpu_scheduler(phonon, monkeypatch):
     assert isinstance(phonon.SpeechSynthesizer().engine, phonon.PhononSynthesizer)
 
     monkeypatch.setattr(phonon.torch.cuda, "is_available", lambda: True)

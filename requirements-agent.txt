@@ -14,7 +14,6 @@ torchaudio
 librosa
 sentencepiece
 protobuf
-# TTS_BACKEND=xtts only: pip install 'coqui-tts>=0.27'
 ptts
-# Phonon is the default TTS; its German model is CC BY-NC 4.0.
-# Keep torch and torchaudio on matching releases (Colab pins its installed torch).
+# Phonon is the TTS; its German model is CC BY-NC 4.0.
+# Keep torch and torchaudio on matching releases.

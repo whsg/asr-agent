@@ -103,23 +103,14 @@ export HF_HUB_CACHE="${HF_HUB_CACHE:-$HF_HOME/hub}"
 export LIVEKIT_ROOM="${LIVEKIT_ROOM:-arabic-asr-live}"
 export BACKEND_HOST="${BACKEND_HOST:-0.0.0.0}"
 export BACKEND_PORT="${BACKEND_PORT:-8000}"
-export TRANSLATION_ENGINE="${TRANSLATION_ENGINE:-llamacpp}"
-export TRANSLATION_BACKEND="${TRANSLATION_BACKEND:-qwen}"
-export TRANSLATION_MODEL="${TRANSLATION_MODEL:-Qwen/Qwen3.8-27B}"
-export LLAMA_GGUF_REPO="${LLAMA_GGUF_REPO:-unsloth/Qwen3.8-27B-GGUF}"
-export LLAMA_GGUF_FILE="${LLAMA_GGUF_FILE:-Qwen3.8-27B-Q8_0.gguf}"
-export LLAMA_CTX="${LLAMA_CTX:-8192}"
-export LLAMA_SPEC_TYPE="${LLAMA_SPEC_TYPE-draft-mtp}"
-export LLAMA_THREADS="${LLAMA_THREADS:-1}"
+# Pod-specific settings only; the translator defaults (Qwen3.8 GGUF via
+# llama.cpp, MTP, context) live in bot.py.
 export LLAMA_SERVER_LOG="${LLAMA_SERVER_LOG:-/tmp/llama-server.log}"
 export ASR_DEVICE="${ASR_DEVICE:-cuda:0}"
 export TRANSLATION_DEVICE="${TRANSLATION_DEVICE:-cuda:0}"
-export TTS_DEVICE="${TTS_DEVICE:-cpu}"
-export TTS_BACKEND="${TTS_BACKEND:-phonon}"
 export GPU_CONCURRENCY="${GPU_CONCURRENCY:-1}"
 export TORCH_CPU_THREADS="${TORCH_CPU_THREADS:-1}"
 export PHONON_THREADS="${PHONON_THREADS:-2}"
-export COHERE_4BIT="${COHERE_4BIT:-0}"
 
 if [[ ! "$BACKEND_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$BACKEND_PORT < 1 || 10#$BACKEND_PORT > 65535 )); then
     echo "BACKEND_PORT must be an integer from 1 to 65535." >&2

@@ -1160,8 +1160,8 @@ class LlamaServer:
         if found:
             return found
         raise RuntimeError(
-            f"llama-server not found at LLAMA_SERVER_BIN={LLAMA_SERVER_BIN!r}. Build it with the "
-            "notebook's install cell, or set TRANSLATION_ENGINE=transformers."
+            f"llama-server not found at LLAMA_SERVER_BIN={LLAMA_SERVER_BIN!r}. Start the agent "
+            "with runpod-start.sh, which downloads or builds it."
         )
 
     @staticmethod
@@ -2496,7 +2496,7 @@ async def main() -> None:
 
 if __name__ == "__main__":
     def stop_on_sigterm(signum, _frame) -> None:
-        # The notebook stops the agent with SIGTERM: stop llama-server first so
+        # runpod-start.sh stops the agent with SIGTERM: stop llama-server first so
         # its VRAM is freed even if a model call delays the interpreter exit.
         for server in list(LlamaServer.running):
             server.stop()
