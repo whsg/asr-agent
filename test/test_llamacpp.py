@@ -145,6 +145,14 @@ def test_server_runs_only_on_its_gpu_fully_offloaded_and_cpu_light(llama, monkey
     assert option("-np") == "1"
     assert option("-t") == option("-tb") == "1" and option("--poll") == "0", "leave cores to Phonon"
     assert int(llama.bot.LlamaServer.PID_FILE.read_text()) == server.process.pid
+    assert "--spec-type" not in argv, "speculative decoding only when configured"
+
+
+def test_speculative_decoding_is_passed_to_the_server(llama, monkeypatch):
+    monkeypatch.setattr(llama.bot, "LLAMA_SPEC_TYPE", "draft-mtp")
+    start_translator(llama, monkeypatch=monkeypatch)
+    argv = llama.record("argv")["argv"]
+    assert argv[argv.index("--spec-type") + 1] == "draft-mtp"
 
 
 def test_translation_uses_official_token_ids_greedy_and_streams(llama, monkeypatch):

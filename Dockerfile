@@ -37,11 +37,12 @@ COPY runpod-entrypoint.sh ./
 RUN chmod +x runpod-entrypoint.sh
 
 ENV TRANSLATION_ENGINE=llamacpp \
-    TRANSLATION_BACKEND=translategemma \
-    TRANSLATION_MODEL=google/translategemma-27b-it \
-    LLAMA_GGUF_REPO=mradermacher/translategemma-27b-it-GGUF \
-    LLAMA_GGUF_FILE=translategemma-27b-it.Q8_0.gguf \
-    LLAMA_CTX=3072 \
+    TRANSLATION_BACKEND=qwen \
+    TRANSLATION_MODEL=Qwen/Qwen3.8-27B \
+    LLAMA_GGUF_REPO=unsloth/Qwen3.8-27B-GGUF \
+    LLAMA_GGUF_FILE=Qwen3.8-27B-Q8_0.gguf \
+    LLAMA_CTX=8192 \
+    LLAMA_SPEC_TYPE=draft-mtp \
     LLAMA_THREADS=1 \
     LLAMA_SERVER_LOG=/tmp/llama-server.log \
     ASR_DEVICE=cuda:0 \

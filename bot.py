@@ -164,6 +164,13 @@ LLAMA_CTX = _env_int("LLAMA_CTX", 3072, minimum=512)
 LLAMA_THREADS = _env_int("LLAMA_THREADS", 1)
 LLAMA_STARTUP_SECONDS = _env_positive_float("LLAMA_STARTUP_SECONDS", 900.0)
 LLAMA_SERVER_LOG = os.getenv("LLAMA_SERVER_LOG", "").strip() or "llama-server.log"
+# llama-server --spec-type, e.g. draft-mtp for a GGUF that carries its model's
+# multi-token-prediction head (Qwen3.8). With greedy decoding the output is
+# unchanged; only decoding gets faster. Empty disables speculative decoding.
+LLAMA_SPEC_TYPE = os.getenv("LLAMA_SPEC_TYPE", "").strip()
+if LLAMA_SPEC_TYPE == "draft-mtp" and TRANSLATION_BACKEND == "translategemma":
+    logger.warning("TranslateGemma has no multi-token-prediction head; ignoring LLAMA_SPEC_TYPE=draft-mtp.")
+    LLAMA_SPEC_TYPE = ""
 # CPU threads for PyTorch's CPU ops (VAD, feature extraction); 0 = PyTorch default.
 TORCH_CPU_THREADS = _env_int("TORCH_CPU_THREADS", 0, minimum=0)
 # Context-sensitive sermon prompt for chat/qwen; TranslateGemma uses examples
@@ -217,13 +224,22 @@ TRANSLATION_SYSTEM_PROMPT = os.getenv("TRANSLATION_SYSTEM_PROMPT", "").strip() o
     "Output:\n"
     "- Reply with {tgt} translation only, no preamble. Reflect authentic Islamic "
     "meaning grounded in Qur'an, Hadith and scholarly tradition."
-).format(src=TRANSLATION_SOURCE_LANG, tgt=TRANSLATION_TARGET_LANG)
+).format_map({
+    # Language names, not ISO codes: "Reply with German" steers a model, "de" barely.
+    key: {"ar": "Arabic", "de": "German", "en": "English", "fr": "French", "es": "Spanish",
+          "it": "Italian", "nl": "Dutch", "tr": "Turkish", "bs": "Bosnian", "sq": "Albanian",
+          "ur": "Urdu", "fa": "Persian", "id": "Indonesian", "ms": "Malay",
+          "ru": "Russian"}.get(code.lower(), code)
+    for key, code in (("src", TRANSLATION_SOURCE_LANG), ("tgt", TRANSLATION_TARGET_LANG))
+})
 # How many previous (source, translation) pairs to send as chat context so the
 # translator stays consistent across turns (0 disables the context). This is
 # the only way a VAD fragment ever sees the discourse it belongs to, which
 # matters most for pronouns and recurring names in a sermon. Every turn of
 # context is re-prefilled on each request, so it trades latency for quality;
 # 4 is a good balance, less for TranslateGemma's 2048-token input window.
+# With llama.cpp the context grows to twice this and then drops the oldest
+# half at once (see TranslationContext), so most prompts reuse the cached one.
 TRANSLATION_CONTEXT_TURNS = _env_int("TRANSLATION_CONTEXT_TURNS", 4, minimum=0)
 # Fixed example pairs placed in front of every request as JSON [[source, target], ...].
 # For TranslateGemma this is the ONLY way to set register and terminology at
@@ -1214,6 +1230,7 @@ class LlamaServer:
             "-ngl", "999", "--fit", "off", "-c", str(LLAMA_CTX), "-np", "1",
             "-t", str(LLAMA_THREADS), "-tb", str(LLAMA_THREADS), "--poll", "0",
             "-cram", "0", "--no-webui",
+            *(["--spec-type", LLAMA_SPEC_TYPE] if LLAMA_SPEC_TYPE else []),
         ]
 
     def environment(self) -> dict:
@@ -1776,6 +1793,37 @@ class AudioChunk:
     tail_gap: float = field(default=TURN_GAP_SECONDS)
 
 
+class TranslationContext:
+    """The previous (source, translation) pairs sent with each translation.
+
+    A sliding window changes the prompt right after the system prompt on every
+    turn. llama-server cannot reuse such a prompt for hybrid models like
+    Qwen3.8 (recurrent layers can only resume from a checkpoint, and it places
+    those near the end of the previous prompt), so it would re-process the whole
+    prompt each time. With prefix_cache the history instead grows to twice
+    `keep` turns and then drops back to the newest `keep`: in between, every
+    prompt extends the previous one and only its new tokens are processed.
+    """
+
+    def __init__(self, keep: int, prefix_cache: bool) -> None:
+        self.keep = keep
+        self.limit = keep * 2 if prefix_cache else keep
+        self.turns: list[tuple[str, str]] = []
+
+    def append(self, pair: tuple[str, str]) -> None:
+        if not self.keep:
+            return
+        self.turns.append(pair)
+        if len(self.turns) > self.limit:
+            del self.turns[:-self.keep]
+
+    def __iter__(self):
+        return iter(self.turns)
+
+    def __len__(self) -> int:
+        return len(self.turns)
+
+
 class Pipeline:
     """Stage workers for one LiveKit room.
 
@@ -1806,8 +1854,8 @@ class Pipeline:
 
         self.speakers: dict[str, SpeakerStream] = {}
         self.audio_enabled: dict[str, bool] = {}
-        self.translation_context: collections.deque[tuple[str, str]] = collections.deque(
-            maxlen=TRANSLATION_CONTEXT_TURNS or 1
+        self.translation_context = TranslationContext(
+            TRANSLATION_CONTEXT_TURNS, prefix_cache=TRANSLATION_ENGINE == "llamacpp"
         )
         self._interim_sizes: dict[str, int] = {}
         # Sentence assembly, per speaker: the held fragment, its release timer
@@ -2514,7 +2562,11 @@ async def main() -> None:
     )
     logger.info("Catch-up: playout up to %.2fx from %.1f s backlog, turns dropped only beyond %.1f s",
                 MAX_PLAYOUT_SPEED, SPEEDUP_BACKLOG_SECONDS, MAX_AUDIO_BACKLOG_SECONDS)
-    logger.info("Translation context: %d previous turn(s)", TRANSLATION_CONTEXT_TURNS)
+    if TRANSLATION_ENGINE == "llamacpp" and TRANSLATION_CONTEXT_TURNS:
+        logger.info("Translation context: %d-%d previous turns (prefix-cache friendly)",
+                    TRANSLATION_CONTEXT_TURNS, TRANSLATION_CONTEXT_TURNS * 2)
+    else:
+        logger.info("Translation context: %d previous turn(s)", TRANSLATION_CONTEXT_TURNS)
     logger.info("Translation profile: %d seed example(s), %d glossary term(s)%s",
                 len(SEED_CONTEXT), len(GLOSSARY),
                 "" if SEED_CONTEXT or TRANSLATION_BACKEND != "translategemma" else

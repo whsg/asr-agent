@@ -47,7 +47,7 @@ On the first run, the script installs system and Python dependencies, checks
 that PyTorch can use the GPU, then starts the bot and FastAPI backend together.
 The bot downloads its models on first startup. Hugging Face model files are
 stored in `/workspace/.cache/huggingface`. The Runpod script defaults to
-TranslateGemma 27B Q8_0 via llama.cpp; Dockerfile environment defaults are
+Qwen3.8-27B Q8_0 via llama.cpp; Dockerfile environment defaults are
 used only when running the container image.
 
 Open the Pod's HTTP proxy URL for the web client; `/api/health` checks the web
@@ -72,8 +72,11 @@ You need:
 Accept the Hugging Face access terms for:
 
 - [Cohere Transcribe Arabic](https://huggingface.co/CohereLabs/cohere-transcribe-arabic-07-2026)
-- [TranslateGemma 27B GGUF](https://huggingface.co/mradermacher/translategemma-27b-it-GGUF)
 - [Gradium Phonon German](https://huggingface.co/gradium/phonon-40m-de)
+
+The translator, [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) with its
+[GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF), is public and needs no
+access request.
 
 Create a read-capable Hugging Face token at
 <https://huggingface.co/settings/tokens>.
@@ -128,9 +131,9 @@ Pod template or deployment form before launching the Pod.
 
 ### GPU selection
 
-The default image runs Cohere ASR and TranslateGemma 27B as a llama.cpp GGUF model on one GPU.
+The default image runs Cohere ASR and Qwen3.8-27B as a llama.cpp GGUF model on one GPU.
 
-- A 48 GB GPU is the documented starting point. The default Q8_0 file is about 28.8 GB.
+- A 48 GB GPU is the documented starting point. The default Q8_0 file is about 29.0 GB.
 - ASR and translation share `cuda:0` in this default profile.
 - TTS runs on the CPU.
 - Use a Secure Cloud GPU for the most predictable network and GPU behavior.
@@ -175,11 +178,12 @@ creating a custom Runpod template or overriding an earlier template:
 
 ```text
 TRANSLATION_ENGINE=llamacpp
-TRANSLATION_BACKEND=translategemma
-TRANSLATION_MODEL=google/translategemma-27b-it
-LLAMA_GGUF_REPO=mradermacher/translategemma-27b-it-GGUF
-LLAMA_GGUF_FILE=translategemma-27b-it.Q8_0.gguf
-LLAMA_CTX=3072
+TRANSLATION_BACKEND=qwen
+TRANSLATION_MODEL=Qwen/Qwen3.8-27B
+LLAMA_GGUF_REPO=unsloth/Qwen3.8-27B-GGUF
+LLAMA_GGUF_FILE=Qwen3.8-27B-Q8_0.gguf
+LLAMA_CTX=8192
+LLAMA_SPEC_TYPE=draft-mtp
 LLAMA_THREADS=1
 ASR_DEVICE=cuda:0
 TRANSLATION_DEVICE=cuda:0
@@ -201,10 +205,12 @@ LIVEKIT_API_KEY: APIxxxxxxxx
 LIVEKIT_API_SECRET: xxxxxxxxxxxxxxxx
 LIVEKIT_ROOM: arabic-asr-live
 TRANSLATION_ENGINE: llamacpp
-TRANSLATION_BACKEND: translategemma
-TRANSLATION_MODEL: google/translategemma-27b-it
-LLAMA_GGUF_REPO: mradermacher/translategemma-27b-it-GGUF
-LLAMA_GGUF_FILE: translategemma-27b-it.Q8_0.gguf
+TRANSLATION_BACKEND: qwen
+TRANSLATION_MODEL: Qwen/Qwen3.8-27B
+LLAMA_GGUF_REPO: unsloth/Qwen3.8-27B-GGUF
+LLAMA_GGUF_FILE: Qwen3.8-27B-Q8_0.gguf
+LLAMA_CTX: "8192"
+LLAMA_SPEC_TYPE: draft-mtp
 ASR_DEVICE: cuda:0
 TRANSLATION_DEVICE: cuda:0
 TTS_DEVICE: cpu
@@ -221,6 +227,20 @@ INTERIM_CAPTIONS=1
 STREAM_TTS=1
 MAX_UTTERANCE_SECONDS=12
 MAX_GEN_TOKENS=448
+```
+
+### Switching back to TranslateGemma 27B
+
+The previous translator remains available. TranslateGemma requires accepting
+its terms on Hugging Face with the `HF_TOKEN` account, and its input window is
+2048 tokens:
+
+```text
+TRANSLATION_BACKEND=translategemma
+TRANSLATION_MODEL=google/translategemma-27b-it
+LLAMA_GGUF_REPO=mradermacher/translategemma-27b-it-GGUF
+LLAMA_GGUF_FILE=translategemma-27b-it.Q8_0.gguf
+LLAMA_CTX=3072
 ```
 
 Keep `HF_TOKEN`, LiveKit credentials, and any other secrets out of the
