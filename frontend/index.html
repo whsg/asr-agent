@@ -300,7 +300,7 @@
         if (!room) return setBadge(botBadge, "ASR bot: not connected");
         const present = [...room.remoteParticipants.values()].some((p) => p.identity === BOT_IDENTITY);
         if (present) setBadge(botBadge, "ASR bot ready", "ok");
-        else setBadge(botBadge, "ASR bot missing - start the Colab notebook", "warn");
+        else setBadge(botBadge, "ASR bot missing - start runpod-start.sh on the Pod", "warn");
       }
 
       async function refreshMicrophones() {
