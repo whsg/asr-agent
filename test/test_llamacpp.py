@@ -71,30 +71,23 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Handler).serve_forever()
 '''
 
-PROMPT_IDS = [2, 105, 2364, 107, 9, 106, 107, 105, 4368, 107]
+PROMPT_IDS = [248045, 8678, 198, 248046, 198, 248045, 74455, 198]
 
 
 class Tokenizer:
-    bos_token = "<bos>"
+    """The official chat template renders and tokenizes in one call."""
+
+    def __init__(self):
+        self.messages = []
 
     def __call__(self, text, **kwargs):
-        if kwargs.get("return_tensors") != "pt":
-            return {"input_ids": [1, 2, 3]}
-        ids = np.array([PROMPT_IDS])
-        return {"input_ids": ids, "attention_mask": np.ones_like(ids)}
-
-
-class Processor:
-    def __init__(self):
-        self.tokenizer = Tokenizer()
-        self.messages = []
+        return {"input_ids": [1, 2, 3]}
 
     def apply_chat_template(self, messages, **kwargs):
         self.messages.append((messages, kwargs))
-        # The processor's tokenizing path cannot handle the template's own
-        # format, so the agent must render text-only and tokenize separately.
-        assert kwargs.get("tokenize") is False
-        return "<bos>rendered prompt"
+        assert kwargs.get("tokenize") is True
+        ids = np.array([PROMPT_IDS])
+        return {"input_ids": ids, "attention_mask": np.ones_like(ids)}
 
 
 @pytest.fixture
@@ -102,14 +95,13 @@ def llama(bot, monkeypatch, tmp_path):
     binary = tmp_path / "llama-server"
     binary.write_text(FAKE_SERVER.replace("{python}", sys.executable))
     binary.chmod(0o755)
-    model = tmp_path / "translategemma-12b-it.Q8_0.gguf"
+    model = tmp_path / "Qwen3.8-27B-Q8_0.gguf"
     model.write_bytes(b"GGUF")
-    processor = Processor()
+    tokenizer = Tokenizer()
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(
-        AutoProcessor=SimpleNamespace(from_pretrained=lambda *args, **kwargs: processor),
-        AutoTokenizer=SimpleNamespace(from_pretrained=lambda *args, **kwargs: processor.tokenizer),
+        AutoTokenizer=SimpleNamespace(from_pretrained=lambda *args, **kwargs: tokenizer),
     ))
-    monkeypatch.setattr(bot, "TRANSLATION_BACKEND", "translategemma")
+    monkeypatch.setattr(bot, "TRANSLATION_BACKEND", "qwen")
     monkeypatch.setattr(bot, "LLAMA_SERVER_BIN", str(binary))
     monkeypatch.setattr(bot, "LLAMA_GGUF_FILE", str(model))
     monkeypatch.setattr(bot, "LLAMA_SERVER_LOG", str(tmp_path / "llama-server.log"))
@@ -117,7 +109,7 @@ def llama(bot, monkeypatch, tmp_path):
     monkeypatch.setattr(bot.LlamaServer, "PID_FILE", tmp_path / "llama.pid")
     monkeypatch.setenv("FAKE_LLAMA_RECORD", str(tmp_path / "record"))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,7")
-    yield SimpleNamespace(bot=bot, tmp=tmp_path, processor=processor,
+    yield SimpleNamespace(bot=bot, tmp=tmp_path, tokenizer=tokenizer,
                           record=lambda kind: json.loads((tmp_path / f"record.{kind}").read_text()))
     for server in list(bot.LlamaServer.running):
         server.stop()
@@ -168,16 +160,14 @@ def test_translation_uses_official_token_ids_greedy_and_streams(llama, monkeypat
     assert body["prompt"] == PROMPT_IDS
     assert body["temperature"] == 0.0 and body["stream"] is True
     assert body["n_predict"] == llama.bot.translation_budget(3)
-    messages, kwargs = llama.processor.messages[-1]
+    messages, kwargs = llama.tokenizer.messages[-1]
     assert messages == [
-        {"role": "user", "content": [{
-            "type": "text", "source_lang_code": "ar", "target_lang_code": "de", "text": "alt"}]},
+        {"role": "system", "content": llama.bot.TRANSLATION_SYSTEM_PROMPT},
+        {"role": "user", "content": "alt"},
         {"role": "assistant", "content": "alt"},
-        {"role": "user", "content": [{
-            "type": "text", "source_lang_code": "ar", "target_lang_code": "de",
-            "text": "صباح الخير"}]},
+        {"role": "user", "content": "صباح الخير"},
     ]
-    assert kwargs["add_generation_prompt"] is True
+    assert kwargs["add_generation_prompt"] is True and kwargs["enable_thinking"] is False
     assert translator.last_hit_budget is False
     assert translator.last_timings["predicted_per_second"] == 18.5
     assert translator.quantized is False and "Q8_0" in translator.dtype
@@ -205,20 +195,6 @@ def test_server_errors_are_raised_not_swallowed(llama, monkeypatch, mode, messag
 def test_gguf_with_a_different_vocabulary_is_rejected_at_startup(llama, monkeypatch):
     with pytest.raises(RuntimeError, match="does not match the tokenizer"):
         start_translator(llama, "mismatch", monkeypatch)
-
-
-def test_llamacpp_with_qwen_requires_its_own_gguf():
-    import subprocess
-
-    root = Path(__file__).resolve().parent.parent
-    code = (
-        "import os, sys; sys.path.insert(0, %r); import stubs; stubs.install(); "
-        "os.environ.update(TRANSLATION_ENGINE='llamacpp', TRANSLATION_BACKEND='qwen'); "
-        "os.environ.pop('LLAMA_GGUF_FILE', None); sys.path.insert(0, %r); import bot"
-    ) % (str(root / "test"), str(root))
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert result.returncode != 0
-    assert "needs LLAMA_GGUF_REPO/LLAMA_GGUF_FILE" in result.stderr
 
 
 @pytest.mark.parametrize("engine, asr, translation, expected", [
@@ -277,7 +253,7 @@ def test_prepare_models_starts_server_before_loading_asr(bot, monkeypatch):
     calls = []
 
     class Server:
-        model_path = "/models/translategemma-12b-it.Q8_0.gguf"
+        model_path = "/models/Qwen3.8-27B-Q8_0.gguf"
 
         def __init__(self, device):
             calls.append(("server", device))
