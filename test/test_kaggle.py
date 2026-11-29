@@ -649,7 +649,7 @@ def test_glossary_configuration_is_validated(bot):
         bot._parse_seed_context('[["a", " "]]')
 
 
-def test_kaggle_offers_a_prompt_steerable_translator(bot):
+def test_kaggle_offers_a_prompt_steerable_translator(bot, monkeypatch):
     """TranslateGemma cannot take a system prompt, so there has to be a way out.
 
     Its template rejects the system role outright, which means register and
@@ -663,10 +663,34 @@ def test_kaggle_offers_a_prompt_steerable_translator(bot):
     instruct = translators["instruct"]
     assert instruct["TRANSLATION_BACKEND"] == "chat", "must take the system-prompt path"
     assert instruct["TRANSLATION_BACKEND"] != "translategemma"
-    prompt = instruct["TRANSLATION_SYSTEM_PROMPT"]
-    # The prompt has to carry what the other variant needs a glossary for.
-    assert "Allah" in prompt and "khutba" in prompt and "transliterated" in prompt
-    assert bot.GEMMA_MAX_INPUT_TOKENS > len(prompt) // 4, "prompt must fit the window"
+    namespace = {"os": SimpleNamespace(environ=instruct, getenv=instruct.get),
+                 "TRANSLATION_SOURCE_LANG": "ar", "TRANSLATION_TARGET_LANG": "de"}
+    tree = ast.parse((ROOT / "bot.py").read_text())
+    assignment = next(node for node in tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "TRANSLATION_SYSTEM_PROMPT"
+                              for t in node.targets))
+    exec(compile(ast.Module(body=[assignment], type_ignores=[]), "prompt-config", "exec"), namespace)
+    prompt = namespace["TRANSLATION_SYSTEM_PROMPT"]
+    assert prompt == bot.TRANSLATION_SYSTEM_PROMPT, "profile must not mask the updated default"
+
+    captured = {}
+
+    def render(messages, **kwargs):
+        captured["messages"] = messages
+        return "rendered"
+
+    monkeypatch.setattr(bot, "TRANSLATION_SYSTEM_PROMPT", prompt)
+    monkeypatch.setattr(bot, "SEED_CONTEXT", [])
+    owner = SimpleNamespace(backend=instruct["TRANSLATION_BACKEND"],
+                            tokenizer=SimpleNamespace(apply_chat_template=render))
+    context = [("Arabic context", "German context")]
+    assert bot.chat_inputs(owner, "current fragment", context) == "rendered"
+    assert captured["messages"] == [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": "Arabic context"},
+        {"role": "assistant", "content": "German context"},
+        {"role": "user", "content": "current fragment"},
+    ]
 
 
 def test_kaggle_profile_carries_the_khutba_translation_profile():

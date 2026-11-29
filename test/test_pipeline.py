@@ -8,7 +8,9 @@ every turn), and that the agent catches up when it falls behind.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -28,7 +30,7 @@ class FakeAsr:
         start = time.monotonic()
         time.sleep(self.seconds)
         self.calls.append((start, time.monotonic()))
-        return "نص عربي"
+        return "الحمد لله رب العالمين"
 
 
 class FakeTranslator:
@@ -282,6 +284,116 @@ def test_snapshot_is_cached_until_new_audio_arrives(bot):
     assert segmenter.snapshot() is not first
 
 
+def test_segmenter_marks_a_forced_split_as_mid_sentence(bot):
+    segmenter = bot.Segmenter()
+    rng = np.random.default_rng(5)
+    endless = (rng.standard_normal(int(bot.SAMPLE_RATE * (bot.MAX_UTTERANCE_SECONDS + 1))) * 0.5)
+    assert len(segmenter.feed(endless.astype(np.float32))) == 1
+    assert segmenter.forced_cuts == [True]
+
+    assert len(segmenter.feed(np.zeros(bot.SAMPLE_RATE * 2, dtype=np.float32))) == 1
+    assert segmenter.forced_cuts == [False], "a pause is a natural end"
+
+
+# ---------------------------------------------------------------------------
+# Sentence assembly
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, forced, incomplete", [
+    ("إن الله يأمر بالعدل والإحسان", False, False),
+    ("إن الله يأمر بالعدل.", False, False),
+    ("الحمد لله.", False, False),  # short, but explicitly finished
+    ("أيها الناس اتقوا الله و", False, True),
+    ("ونستعينه ونستغفره ونعوذ بالله من", False, True),
+    ("وَمَنْ يَتَّقِ اللَّهَ يَجْعَلْ لَهُ مَخْرَجًا وَ", False, True),  # vowelled
+    ("إن الذين آمنوا وعملوا الصالحات الذين", False, True),
+    ("قال رسول الله صلى الله عليه وسلم:", False, True),
+    ("فاتقوا الله عباد الله،", False, True),
+    ("الحمد لله", False, True),  # too little to translate on its own
+    ("إن الله يأمر بالعدل والإحسان.", True, True),  # forced split beats the period
+])
+def test_incomplete_fragments_are_recognised(bot, text, forced, incomplete):
+    assert (bot.incomplete_reason(text, forced) is not None) is incomplete
+
+
+class ScriptedAsr(FakeAsr):
+    def __init__(self, texts):
+        super().__init__(seconds=0.01)
+        self.texts = list(texts)
+
+    def transcribe(self, audio):
+        super().transcribe(audio)
+        return self.texts.pop(0)
+
+
+def assemble(bot, pipeline, translator, turns, wait: float):
+    async def scenario():
+        workers = pipeline.workers()
+        try:
+            for turn in turns:
+                pipeline.asr_queue.put_nowait(turn)
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+
+    asyncio.run(scenario())
+    return translator.texts
+
+
+class RecordingTranslator(FakeTranslator):
+    def __init__(self):
+        super().__init__(gap=0.0)
+        self.texts: list[str] = []
+
+    def stream(self, text, context, emit):
+        self.texts.append(text)
+        super().stream(text, context, emit)
+
+
+def test_a_cut_sentence_is_translated_once_with_its_continuation(bot):
+    translator = RecordingTranslator()
+    asr = ScriptedAsr(["أيها الناس اتقوا الله و", "اعلموا أنكم ملاقوه"])
+    pipeline, room, _ = make_pipeline(bot, asr=asr, translator=translator)
+    pipeline.audio_enabled["speaker"] = False
+    first, second = utterance(bot, 0, 12.0), utterance(bot, 1, 2.0)
+    first.forced_cut = True
+
+    texts = assemble(bot, pipeline, translator, [first, second], wait=0.5)
+
+    assert texts == ["أيها الناس اتقوا الله و اعلموا أنكم ملاقوه"]
+    ids = {json.loads(p)["id"] for topic, p in room.local_participant.messages
+           if topic == bot.TRANSLATION_TOPIC}
+    assert ids == {"t0"}, "one translation line for the assembled sentence"
+
+
+def test_a_fragment_without_continuation_is_still_translated(bot, monkeypatch):
+    """Nothing is ever lost: silence releases a held fragment after the hold time."""
+    monkeypatch.setattr(bot, "SENTENCE_HOLD_SECONDS", 0.2)
+    translator = RecordingTranslator()
+    pipeline, _, _ = make_pipeline(bot, asr=ScriptedAsr(["فاتقوا الله عباد الله،"]),
+                                   translator=translator)
+    pipeline.audio_enabled["speaker"] = False
+    assert assemble(bot, pipeline, translator, [utterance(bot, 0)], wait=0.6) == [
+        "فاتقوا الله عباد الله،"]
+    assert not pipeline._held
+
+
+def test_a_held_fragment_waits_while_the_speaker_is_still_talking(bot, monkeypatch):
+    monkeypatch.setattr(bot, "SENTENCE_HOLD_SECONDS", 0.05)
+    translator = RecordingTranslator()
+    pipeline, _, _ = make_pipeline(bot, asr=ScriptedAsr(["ونعوذ بالله من"]), translator=translator)
+    pipeline.audio_enabled["speaker"] = False
+    pipeline.speakers["track"] = SimpleNamespace(identity="speaker", speaking=True)
+
+    assert assemble(bot, pipeline, translator, [utterance(bot, 0)], wait=0.4) == []
+    assert pipeline._held["speaker"].source_text == "ونعوذ بالله من"
+
+
 # ---------------------------------------------------------------------------
 # Pipeline
 # ---------------------------------------------------------------------------
@@ -395,7 +507,7 @@ def test_translation_context_is_interleaved_source_and_target(bot):
     assert translator.contexts[0] == []
     assert len(translator.contexts[1]) == 1
     source, target = translator.contexts[1][0]
-    assert source == "نص عربي"
+    assert source == "الحمد لله رب العالمين"
     assert target == "".join(FakeTranslator.PIECES).strip()
 
 

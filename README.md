@@ -94,6 +94,41 @@ earlier user/assistant turns of its official template, since that template has
 no system role. Gemma's input window is 2048 tokens, so the oldest context turn
 is dropped automatically when a long utterance needs the room.
 
+For the `chat`/`qwen` backend, the built-in interpreter prompt covers Classical
+and Modern Standard Arabic, contextual word senses, pronoun references, idioms,
+religious terminology and rhetorical intent rather than word-for-word translation.
+It prioritises the Arabic source over potentially mistaken earlier translations
+and preserves uncertainty and unfinished fragments instead of inventing content.
+A non-empty `TRANSLATION_SYSTEM_PROMPT` replaces it; an empty value uses the default.
+These instructions do **not** apply to `translategemma`, which uses its official
+template, seed examples and glossary. The Kaggle model selection is unchanged;
+choose `TRANSLATOR = 'instruct'` to use the configurable prompt with Gemma 3.
+Context is limited to the supplied turns, not the entire sermon. Prompt delivery
+tests do not establish translation quality: evaluate real Arabic passages with
+their preceding context, including ambiguous references and idioms.
+
+### Translating sentences, not fragments
+
+In Fusha the meaning of a word often depends on what follows it in the same
+sentence, so a cut fragment translated on its own gets a guessed meaning. A
+VAD segment is therefore only translated once it can stand alone. It is held
+and merged with the speaker's next segment if it
+
+- was split at `MAX_UTTERANCE_SECONDS` (most likely mid-sentence),
+- ends on a comma, colon or semicolon,
+- ends on a word that needs a continuation: conjunctions, prepositions,
+  subordinators, relative pronouns, vocatives (و، في، من، أن، الذي، يا ...),
+- or has fewer than `TRANSLATION_MIN_WORDS` words without a sentence-final mark.
+
+The assembled sentence is translated once, as one translation line. Nothing is
+dropped: a held fragment is translated as is when the speaker stays silent for
+`SENTENCE_HOLD_SECONDS` with nothing left in the ASR, or when
+`MAX_SENTENCE_SECONDS` of speech have been merged. This works for every
+translator backend. It costs latency only for fragments that were incomplete;
+the translator sees earlier sentences as context, but never later ones. The
+completeness check is a heuristic on the ASR text, so it can miss a cut that
+happens to end on a full word.
+
 Two correctness fixes came along the way: the rolling chat context is now sent
 as interleaved source/translation pairs (it used to send every source first and
 every translation afterwards, which breaks the few-shot pattern), and the
@@ -192,8 +227,9 @@ benchmarks; its German model is gated and **CC BY-NC 4.0**.
 
 TranslateGemma uses the official `AutoProcessor` template and structured
 `ar` -> `de` requests (with the transformers engine also the official
-`AutoModelForImageTextToText` API). Qwen's sermon system prompt and rolling
-chat context are intentionally not sent to this backend. Translation still
+`AutoModelForImageTextToText` API). The custom sermon system prompt is not sent
+to this backend; examples and rolling context travel as user/assistant turns.
+Translation still
 streams token-by-token into the same clause chunker. Inputs exceeding the
 documented 2048-token input context raise an error rather than silently
 truncating Arabic text. With the transformers engine on a T4 it computes in
@@ -279,6 +315,10 @@ before resetting, and redact any credentials before sharing.
 | `MAX_UTTERANCE_SECONDS` | `12.0` | Longest utterance (seconds) sent to the ASR, then split |
 | `MIN_SENTENCE_SECONDS` | `2.5` | Below this much speech, a pause is treated as mid-sentence |
 | `SHORT_SEGMENT_SILENCE_SECONDS` | `1.0` | Pause required to close a segment that is still short |
+| `SENTENCE_ASSEMBLY` | `1` | Hold incomplete fragments and translate them together with their continuation |
+| `SENTENCE_HOLD_SECONDS` | `2.0` | Silence after which a held fragment is translated as is |
+| `MAX_SENTENCE_SECONDS` | `30` | Merged speech after which a sentence is translated even if unfinished |
+| `TRANSLATION_MIN_WORDS` | `3` | Fewer words without a sentence-final mark wait for more |
 
 All variables are documented in [.env.example](./.env.example).
 
