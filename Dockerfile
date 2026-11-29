@@ -43,7 +43,6 @@ ENV TRANSLATION_ENGINE=llamacpp \
     LLAMA_GGUF_FILE=Qwen3.8-27B-Q8_0.gguf \
     LLAMA_CTX=8192 \
     LLAMA_SPEC_TYPE=draft-mtp \
-    TRANSLATION_THINKING=low \
     LLAMA_THREADS=1 \
     LLAMA_SERVER_LOG=/tmp/llama-server.log \
     ASR_DEVICE=cuda:0 \

@@ -298,10 +298,13 @@ before resetting, and redact any credentials before sharing.
 | `LLAMA_SERVER_BIN` | `llama-server` | Path to the `llama-server` binary (Kaggle: built by the install cell) |
 | `LLAMA_GGUF_REPO` / `LLAMA_GGUF_FILE` | `mradermacher/translategemma-12b-it-GGUF` / `translategemma-12b-it.Q8_0.gguf` | GGUF of `TRANSLATION_MODEL`; the file may also be a local path |
 | `LLAMA_CTX` / `LLAMA_THREADS` | `3072` / `1` | llama.cpp context window and CPU threads (the model itself runs fully on the GPU) |
+| `LLAMA_SPEC_TYPE` | empty (Runpod: `draft-mtp`) | llama-server speculative decoding; `draft-mtp` uses Qwen3.8's built-in multi-token-prediction head (same greedy output, faster decoding) |
 | `PHONON_THREADS` / `TORCH_CPU_THREADS` | `0` / `0` (library defaults) | CPU threads for Phonon and PyTorch CPU ops; Kaggle profile uses `2` / `1` |
 | `ASR_DEVICE` / `TRANSLATION_DEVICE` / `TTS_DEVICE` | `auto` / `auto` / `cpu` for Phonon | `auto`, `cpu`, or `cuda:N`; Kaggle profile uses `cuda:1` / `cuda:0` / `cpu` |
 | `TRANSLATION_4BIT` | `0` | Force the slower 4-bit translator; used automatically if fp16 does not fit |
-| `TRANSLATION_CONTEXT_TURNS` | `4` | Previous turns sent as chat context; `0` is fastest |
+| `TRANSLATION_CONTEXT_TURNS` | `4` | Previous turns sent as chat context; `0` is fastest. With llama.cpp the context grows to twice this and then drops the oldest half, so most prompts reuse llama-server's prompt cache |
+| `TRANSLATION_THINKING` | `off` | Reasoning before each translation for templates with a thinking mode (Qwen3.8): `off`, `low`, `medium` or `xhigh`. Only the text after `</think>` is captioned and spoken; every translation waits for the reasoning |
+| `TRANSLATION_THINKING_TOKENS` | `1024` | Reasoning tokens allowed on top of the translation budget; a turn whose reasoning does not finish is translated again without thinking |
 | `LIVEKIT_ROOM` | `arabic-asr-live` | Room name (must match the web server) |
 | `TTS_BACKEND` | `phonon` | Speech engine: `phonon` (Gradium Phonon, CPU) or `xtts` (XTTS-v2) |
 | `PHONON_MODEL` / `PHONON_VOICE` | `hf://gradium/phonon-40m-de` / model default | Phonon checkpoint and voice |
@@ -348,10 +351,12 @@ LIVEKIT_API_KEY=...
 LIVEKIT_API_SECRET=...
 LIVEKIT_ROOM=arabic-asr-live
 TRANSLATION_ENGINE=llamacpp
-TRANSLATION_BACKEND=translategemma
-TRANSLATION_MODEL=google/translategemma-27b-it
-LLAMA_GGUF_REPO=mradermacher/translategemma-27b-it-GGUF
-LLAMA_GGUF_FILE=translategemma-27b-it.Q8_0.gguf
+TRANSLATION_BACKEND=qwen
+TRANSLATION_MODEL=Qwen/Qwen3.8-27B
+LLAMA_GGUF_REPO=unsloth/Qwen3.8-27B-GGUF
+LLAMA_GGUF_FILE=Qwen3.8-27B-Q8_0.gguf
+LLAMA_CTX=8192
+LLAMA_SPEC_TYPE=draft-mtp
 ASR_DEVICE=cuda:0
 TRANSLATION_DEVICE=cuda:0
 TTS_DEVICE=cpu
@@ -361,6 +366,14 @@ TTS_BACKEND=phonon
 TORCH_CPU_THREADS=1
 PHONON_THREADS=2
 ```
+
+The translator is Qwen3.8-27B as an 8-bit Q8_0 GGUF (29.0 GB). Unlike
+TranslateGemma it takes the sermon system prompt. Its thinking mode is off
+(`TRANSLATION_THINKING=off`), so it answers at once; `low`, `medium` or `xhigh`
+let it reason first, which is filtered out of the captions and speech but
+delays every translation. llama.cpp decodes
+it with its built-in multi-token-prediction head (`LLAMA_SPEC_TYPE=draft-mtp`):
+greedy output stays the same, decoding gets faster.
 
 The container entrypoint starts the bot and checks for a precompiled
 `llama-server` first:
