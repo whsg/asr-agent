@@ -241,6 +241,16 @@ TRANSLATION_SYSTEM_PROMPT = os.getenv("TRANSLATION_SYSTEM_PROMPT", "").strip() o
 # With llama.cpp the context grows to twice this and then drops the oldest
 # half at once (see TranslationContext), so most prompts reuse the cached one.
 TRANSLATION_CONTEXT_TURNS = _env_int("TRANSLATION_CONTEXT_TURNS", 4, minimum=0)
+# Reasoning before each translation, for chat templates with a thinking mode
+# (Qwen3.8): off, low, medium or xhigh. The reasoning is never captioned or
+# spoken - only the text after </think> is - but every translation waits for it.
+TRANSLATION_THINKING = os.getenv("TRANSLATION_THINKING", "").strip().lower() or "off"
+if TRANSLATION_THINKING not in ("off", "low", "medium", "xhigh"):
+    raise ValueError("TRANSLATION_THINKING must be off, low, medium or xhigh.")
+# Tokens the reasoning may use on top of the translation budget. A reasoning
+# that does not finish within them is discarded and the turn is translated
+# again without thinking, so a turn is never lost to it.
+TRANSLATION_THINKING_TOKENS = _env_int("TRANSLATION_THINKING_TOKENS", 1024)
 # Fixed example pairs placed in front of every request as JSON [[source, target], ...].
 # For TranslateGemma this is the ONLY way to set register and terminology at
 # all: its official template hardcodes its own instruction and has no system
@@ -922,6 +932,16 @@ def load_chat_template(owner, load_kwargs: dict) -> None:
         owner.tokenizer = owner.processor.tokenizer
     else:
         owner.tokenizer = AutoTokenizer.from_pretrained(TRANSLATION_MODEL, **load_kwargs)
+    if TRANSLATION_THINKING != "off" and not uses_thinking(owner):
+        logger.warning("TRANSLATION_THINKING=%s is ignored: the chat template of %s has no thinking "
+                       "mode.", TRANSLATION_THINKING, TRANSLATION_MODEL)
+
+
+def uses_thinking(owner) -> bool:
+    """Whether this translator reasons before it answers (TRANSLATION_THINKING)."""
+    if TRANSLATION_THINKING == "off" or owner.backend == "translategemma":
+        return False
+    return "enable_thinking" in (getattr(owner.tokenizer, "chat_template", None) or "")
 
 
 # TranslateGemma's documented input context, shared by every model size.
@@ -1004,7 +1024,7 @@ def _gemma_inputs(owner, text: str, context: list[tuple[str, str]]):
         history.pop(0)  # the oldest context turn is the cheapest thing to lose
 
 
-def chat_inputs(owner, text: str, context: list[tuple[str, str]]):
+def chat_inputs(owner, text: str, context: list[tuple[str, str]], thinking: bool = False):
     """Prompt token ids (with attention mask) on the CPU, from the official template."""
     if owner.backend == "translategemma":
         return _gemma_inputs(owner, text, context)
@@ -1018,25 +1038,76 @@ def chat_inputs(owner, text: str, context: list[tuple[str, str]]):
         messages.append({"role": "user", "content": previous_source})
         messages.append({"role": "assistant", "content": previous_target})
     messages.append({"role": "user", "content": text})
-    # enable_thinking=False: some Qwen3 instruct models think with a
-    # reasoning block by default, which is slow and can eat the whole output
-    # budget before reaching the translation. Templates without a thinking
-    # branch simply ignore the kwarg.
+    # Without thinking, enable_thinking=False makes the template close an empty
+    # reasoning block in the prompt, so the model answers at once instead of
+    # spending the output budget on reasoning. With thinking, the template opens
+    # the block and ThinkingFilter keeps the reasoning out of the translation.
+    # Templates without a thinking mode ignore both kwargs.
+    template_kwargs: dict = {"enable_thinking": thinking}
+    if thinking:
+        template_kwargs["reasoning_effort"] = TRANSLATION_THINKING
     return owner.tokenizer.apply_chat_template(
         messages,
         tokenize=True,
         add_generation_prompt=True,
-        enable_thinking=False,
         return_dict=True,
         return_tensors="pt",
+        **template_kwargs,
     )
 
 
-def translation_budget(source_tokens: int) -> int:
+def translation_budget(source_tokens: int, thinking: bool = False) -> int:
     # German can be noticeably longer than the Arabic source, so budget
     # generously: this cap exists to stop a degenerate repetition loop,
     # not to shorten a legitimate translation.
-    return max(64, min(MAX_GEN_TOKENS, int(source_tokens * TRANSLATION_TOKEN_RATIO) + 48))
+    budget = max(64, min(MAX_GEN_TOKENS, int(source_tokens * TRANSLATION_TOKEN_RATIO) + 48))
+    return budget + TRANSLATION_THINKING_TOKENS if thinking else budget
+
+
+class ThinkingFilter:
+    """Passes on only the answer: the text after the model's </think>.
+
+    The reasoning is kept here (for the debug log) and never reaches the
+    captions or the speech. Without thinking the whole output is the answer.
+    """
+
+    END = "</think>"
+
+    def __init__(self, emit, thinking: bool) -> None:
+        self.emit = emit
+        self.answering = not thinking
+        self.started = not thinking
+        self.reasoning = ""
+
+    def __call__(self, piece: str) -> None:
+        if not self.answering:
+            self.reasoning += piece
+            reasoning, end, answer = self.reasoning.partition(self.END)
+            if not end:
+                return
+            self.reasoning, self.answering, piece = reasoning, True, answer
+        if not self.started:
+            # The template puts a blank line between </think> and the answer.
+            piece = piece.lstrip()
+            if not piece:
+                return
+            self.started = True
+        self.emit(piece)
+
+
+def stream_translation(translator, text: str, context: list[tuple[str, str]], emit) -> None:
+    """Runs translator.generate() and forwards only the answer to `emit`."""
+    thinking = uses_thinking(translator)
+    answer = ThinkingFilter(emit, thinking)
+    translator.generate(text, context, answer, thinking)
+    if answer.answering:
+        if thinking:
+            logger.debug("Reasoning (%d chars): %s", len(answer.reasoning), answer.reasoning.strip())
+        return
+    logger.warning("The reasoning did not finish within TRANSLATION_THINKING_TOKENS=%d; translating "
+                   "this turn again without thinking. Raise TRANSLATION_THINKING_TOKENS or lower "
+                   "TRANSLATION_THINKING.", TRANSLATION_THINKING_TOKENS)
+    translator.generate(text, context, ThinkingFilter(emit, False), False)
 
 
 class Translator:
@@ -1095,18 +1166,22 @@ class Translator:
             **load_kwargs,
         )
 
-    def _build_inputs(self, text: str, context: list[tuple[str, str]]):
-        return chat_inputs(self, text, context).to(self.model.device)
+    def _build_inputs(self, text: str, context: list[tuple[str, str]], thinking: bool = False):
+        return chat_inputs(self, text, context, thinking).to(self.model.device)
 
     def stream(self, text: str, context: list[tuple[str, str]], emit) -> None:
-        """Generates the translation and calls `emit(piece)` for each new piece."""
+        """Generates the translation and calls `emit(piece)` for each new piece of it."""
+        stream_translation(self, text, context, emit)
+
+    def generate(self, text: str, context: list[tuple[str, str]], emit, thinking: bool = False) -> None:
+        """One generation; `emit` receives every piece, including any reasoning."""
         from transformers import TextIteratorStreamer
 
         with self._lock:
-            inputs = self._build_inputs(text, context)
+            inputs = self._build_inputs(text, context, thinking)
             input_len = inputs["input_ids"].shape[1]
             source_tokens = len(self.tokenizer(text)["input_ids"])
-            budget = translation_budget(source_tokens)
+            budget = translation_budget(source_tokens, thinking)
             streamer = TextIteratorStreamer(
                 self.tokenizer, skip_prompt=True, skip_special_tokens=True, timeout=120.0
             )
@@ -1380,13 +1455,18 @@ class LlamaCppTranslator:
             )
 
     def stream(self, text: str, context: list[tuple[str, str]], emit) -> None:
+        """Generates the translation and calls `emit(piece)` for each new piece of it."""
+        stream_translation(self, text, context, emit)
+
+    def generate(self, text: str, context: list[tuple[str, str]], emit, thinking: bool = False) -> None:
+        """One generation; `emit` receives every piece, including any reasoning."""
         import urllib.error
         import urllib.request
 
         with self._lock:
-            prompt = [int(token) for token in chat_inputs(self, text, context)["input_ids"][0].tolist()]
+            prompt = [int(token) for token in chat_inputs(self, text, context, thinking)["input_ids"][0].tolist()]
             source_tokens = len(self.tokenizer(text)["input_ids"])
-            budget = translation_budget(source_tokens)
+            budget = translation_budget(source_tokens, thinking)
             payload = {
                 "prompt": prompt, "n_predict": budget, "stream": True,
                 "temperature": 0.0, "repeat_penalty": 1.05, "cache_prompt": True,
@@ -2567,6 +2647,9 @@ async def main() -> None:
                     TRANSLATION_CONTEXT_TURNS, TRANSLATION_CONTEXT_TURNS * 2)
     else:
         logger.info("Translation context: %d previous turn(s)", TRANSLATION_CONTEXT_TURNS)
+    if TRANSLATION_THINKING != "off":
+        logger.info("Translation thinking: %s, up to %d reasoning tokens (never shown or spoken)",
+                    TRANSLATION_THINKING, TRANSLATION_THINKING_TOKENS)
     logger.info("Translation profile: %d seed example(s), %d glossary term(s)%s",
                 len(SEED_CONTEXT), len(GLOSSARY),
                 "" if SEED_CONTEXT or TRANSLATION_BACKEND != "translategemma" else

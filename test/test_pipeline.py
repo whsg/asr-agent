@@ -511,6 +511,91 @@ def test_translation_context_is_interleaved_source_and_target(bot):
     assert target == "".join(FakeTranslator.PIECES).strip()
 
 
+@pytest.mark.parametrize("prefix_cache, sizes", [
+    # Sliding window: after the first two turns every prompt changes at its start.
+    (False, [0, 1, 2, 2, 2, 2, 2]),
+    # llama.cpp: grows to twice the window, then drops back to the newest turns,
+    # so in between each prompt extends the previous one.
+    (True, [0, 1, 2, 3, 4, 2, 3]),
+])
+def test_translation_context_window(bot, prefix_cache, sizes):
+    context = bot.TranslationContext(2, prefix_cache=prefix_cache)
+    seen = []
+    for turn in range(len(sizes)):
+        seen.append(list(context))
+        context.append((f"s{turn}", f"t{turn}"))
+    assert [len(item) for item in seen] == sizes
+    assert seen[-1][-1] == ("s5", "t5"), "the newest turn is always kept"
+    if prefix_cache:
+        assert seen[3] == seen[2] + [("s2", "t2")], "prompt extends the previous one"
+
+
+def test_disabled_translation_context_stays_empty(bot):
+    context = bot.TranslationContext(0, prefix_cache=True)
+    context.append(("s", "t"))
+    assert list(context) == []
+
+
+class ThinkingTranslator:
+    """Emits each scripted output in pieces, one script per generate() call."""
+
+    def __init__(self, *outputs, template="{% if enable_thinking %}{% endif %}"):
+        self.backend = "qwen"
+        self.tokenizer = SimpleNamespace(chat_template=template)
+        self.outputs = list(outputs)
+        self.thinking = []
+
+    def generate(self, text, context, emit, thinking=False):
+        self.thinking.append(thinking)
+        output = self.outputs.pop(0)
+        for start in range(0, len(output), 5):  # splits </think> across pieces
+            emit(output[start:start + 5])
+
+
+def test_reasoning_is_never_captioned_or_spoken(bot, monkeypatch):
+    monkeypatch.setattr(bot, "TRANSLATION_THINKING", "low")
+    translator = ThinkingTranslator("Kontext: Ermahnung zur Pflicht.\n</think>\n\nFürchtet Allah.")
+    pieces = []
+    bot.stream_translation(translator, "فاتقوا الله", [], pieces.append)
+    assert "".join(pieces) == "Fürchtet Allah."
+    assert translator.thinking == [True]
+
+
+def test_unfinished_reasoning_falls_back_to_a_direct_translation(bot, monkeypatch, caplog):
+    monkeypatch.setattr(bot, "TRANSLATION_THINKING", "low")
+    translator = ThinkingTranslator("Ich überlege noch und noch", "Fürchtet Allah.")
+    pieces = []
+    with caplog.at_level("WARNING", logger="asr-bot"):
+        bot.stream_translation(translator, "فاتقوا الله", [], pieces.append)
+    assert "".join(pieces) == "Fürchtet Allah."
+    assert translator.thinking == [True, False]
+    assert "TRANSLATION_THINKING_TOKENS" in caplog.text
+
+
+def test_template_without_thinking_mode_translates_directly(bot, monkeypatch):
+    monkeypatch.setattr(bot, "TRANSLATION_THINKING", "low")
+    translator = ThinkingTranslator("Fürchtet Allah.", template="{{ messages }}")
+    pieces = []
+    bot.stream_translation(translator, "فاتقوا الله", [], pieces.append)
+    assert "".join(pieces) == "Fürchtet Allah."
+    assert translator.thinking == [False]
+
+
+def test_thinking_reaches_the_template_with_its_own_budget(bot, monkeypatch):
+    monkeypatch.setattr(bot, "TRANSLATION_THINKING", "low")
+    calls = {}
+
+    def render(messages, **kwargs):
+        calls.update(kwargs)
+        return "rendered"
+
+    owner = SimpleNamespace(backend="qwen", tokenizer=SimpleNamespace(apply_chat_template=render))
+    bot.chat_inputs(owner, "فاتقوا الله", [], thinking=True)
+    assert calls["enable_thinking"] is True and calls["reasoning_effort"] == "low"
+    assert bot.translation_budget(10, thinking=True) == (
+        bot.translation_budget(10) + bot.TRANSLATION_THINKING_TOKENS)
+
+
 def test_the_final_translation_is_never_overwritten_by_a_partial(bot):
     """The browser replaces a line by id, so the last message must be complete."""
 
