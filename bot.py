@@ -118,63 +118,52 @@ COHERE_4BIT = _env_flag("COHERE_4BIT")
 COHERE_LANGUAGE = os.getenv("COHERE_LANGUAGE", "ar").strip() or "ar"
 
 # --- Translation -----------------------------------------------------------
-TRANSLATION_MODEL = os.getenv("TRANSLATION_MODEL", "Qwen/Qwen3-4B-Instruct-2507")
+# The defaults are the production profile: Qwen3.8-27B as an 8-bit GGUF served
+# by a local llama-server. TRANSLATION_MODEL provides the official chat
+# template and tokenizer; the GGUF holds the weights.
+TRANSLATION_MODEL = os.getenv("TRANSLATION_MODEL", "Qwen/Qwen3.8-27B")
+# chat/qwen (synonyms): any instruction-tuned model, steered by TRANSLATION_SYSTEM_PROMPT.
 TRANSLATION_BACKEND = os.getenv("TRANSLATION_BACKEND", "qwen").strip().lower()
-# chat/qwen: any instruction-tuned model, steered by TRANSLATION_SYSTEM_PROMPT.
-# translategemma: Google's dedicated MT model, whose template writes its own
-# instruction and rejects a system role - steerable only by example.
-if TRANSLATION_BACKEND not in ("qwen", "chat", "translategemma"):
-    raise ValueError("TRANSLATION_BACKEND must be chat, qwen or translategemma.")
+if TRANSLATION_BACKEND not in ("qwen", "chat"):
+    raise ValueError("TRANSLATION_BACKEND must be qwen or chat.")
 TRANSLATION_SOURCE_LANG = os.getenv("TRANSLATION_SOURCE_LANG", "ar").strip() or "ar"
 TRANSLATION_TARGET_LANG = os.getenv("TRANSLATION_TARGET_LANG", "de").strip() or "de"
-# 4-bit NF4 dequantises every weight on every decoded token, which on a T4 is
-# 2-4x slower than fp16 *and* costs translation quality. fp16 is therefore the
-# default; this flag forces 4-bit, and 4-bit is also used automatically when
-# fp16 does not fit into the remaining VRAM.
+# transformers engine only: 4-bit NF4 dequantises every weight on every decoded
+# token, which is slower than fp16 *and* costs translation quality. fp16 is
+# therefore the default; this flag forces 4-bit, and 4-bit is also used
+# automatically when fp16 does not fit into the remaining VRAM.
 TRANSLATION_4BIT = _env_flag("TRANSLATION_4BIT")
-# Activation/compute dtype of the translator: auto, float16, bfloat16 or float32.
-# auto keeps the device default, except for TranslateGemma on GPUs whose default
-# is float16 (e.g. T4): Gemma 3 activations exceed float16's 65504 maximum, which
-# yields NaN logits and only special tokens, so auto uses bfloat16 there.
+# transformers engine only: compute dtype auto, float16, bfloat16 or float32
+# (auto keeps the device default).
 TRANSLATION_DTYPE = os.getenv("TRANSLATION_DTYPE", "auto").strip().lower() or "auto"
 # Runtime of the translator:
+#   llamacpp     - a local llama-server process running a GGUF of the model.
 #   transformers - in-process PyTorch model (TRANSLATION_4BIT / TRANSLATION_DTYPE apply).
-#   llamacpp     - a local llama-server process running a GGUF of the same model.
-#                  On a T4 it uses fp16 tensor cores with fp32 accumulation, so
-#                  Gemma 3 neither overflows nor needs slow bf16 emulation, and
-#                  8-bit (Q8_0) keeps nearly the full model quality.
-# The prompt/template is identical: token ids still come from the official
-# processor of TRANSLATION_MODEL.
-TRANSLATION_ENGINE = os.getenv("TRANSLATION_ENGINE", "transformers").strip().lower()
+# The prompt is identical: token ids always come from the official tokenizer
+# of TRANSLATION_MODEL.
+TRANSLATION_ENGINE = os.getenv("TRANSLATION_ENGINE", "llamacpp").strip().lower()
 if TRANSLATION_ENGINE not in ("transformers", "llamacpp"):
     raise ValueError("TRANSLATION_ENGINE must be transformers or llamacpp.")
 LLAMA_SERVER_BIN = os.getenv("LLAMA_SERVER_BIN", "").strip() or "llama-server"
 # GGUF of TRANSLATION_MODEL: a Hugging Face repo + file name, or a local file path.
-# The defaults are the TranslateGemma 12B GGUF, so any other model needs its own.
-if (TRANSLATION_ENGINE == "llamacpp" and TRANSLATION_BACKEND != "translategemma"
-        and not os.getenv("LLAMA_GGUF_FILE", "").strip()):
-    raise ValueError("TRANSLATION_ENGINE=llamacpp with a non-TranslateGemma model needs "
-                     "LLAMA_GGUF_REPO/LLAMA_GGUF_FILE for a GGUF of TRANSLATION_MODEL.")
-LLAMA_GGUF_REPO = os.getenv("LLAMA_GGUF_REPO", "").strip() or "mradermacher/translategemma-12b-it-GGUF"
-LLAMA_GGUF_FILE = os.getenv("LLAMA_GGUF_FILE", "").strip() or "translategemma-12b-it.Q8_0.gguf"
-# Context window: TranslateGemma's 2048 input tokens plus the output budget.
-LLAMA_CTX = _env_int("LLAMA_CTX", 3072, minimum=512)
+LLAMA_GGUF_REPO = os.getenv("LLAMA_GGUF_REPO", "").strip() or "unsloth/Qwen3.8-27B-GGUF"
+LLAMA_GGUF_FILE = os.getenv("LLAMA_GGUF_FILE", "").strip() or "Qwen3.8-27B-Q8_0.gguf"
+# Context window: system prompt, up to twice TRANSLATION_CONTEXT_TURNS earlier
+# turns, the new text and the output budget (plus reasoning, if enabled).
+LLAMA_CTX = _env_int("LLAMA_CTX", 8192, minimum=512)
 # The model runs fully on the GPU; CPU threads only feed it. Few threads and no
 # busy-wait polling leave the cores to the CPU TTS.
 LLAMA_THREADS = _env_int("LLAMA_THREADS", 1)
 LLAMA_STARTUP_SECONDS = _env_positive_float("LLAMA_STARTUP_SECONDS", 900.0)
 LLAMA_SERVER_LOG = os.getenv("LLAMA_SERVER_LOG", "").strip() or "llama-server.log"
-# llama-server --spec-type, e.g. draft-mtp for a GGUF that carries its model's
-# multi-token-prediction head (Qwen3.8). With greedy decoding the output is
-# unchanged; only decoding gets faster. Empty disables speculative decoding.
-LLAMA_SPEC_TYPE = os.getenv("LLAMA_SPEC_TYPE", "").strip()
-if LLAMA_SPEC_TYPE == "draft-mtp" and TRANSLATION_BACKEND == "translategemma":
-    logger.warning("TranslateGemma has no multi-token-prediction head; ignoring LLAMA_SPEC_TYPE=draft-mtp.")
-    LLAMA_SPEC_TYPE = ""
+# llama-server --spec-type. draft-mtp uses the multi-token-prediction head
+# built into the Qwen3.8 GGUF: with greedy decoding the output is unchanged,
+# only decoding gets faster. Empty disables speculative decoding.
+LLAMA_SPEC_TYPE = os.getenv("LLAMA_SPEC_TYPE", "draft-mtp").strip()
 # CPU threads for PyTorch's CPU ops (VAD, feature extraction); 0 = PyTorch default.
 TORCH_CPU_THREADS = _env_int("TORCH_CPU_THREADS", 0, minimum=0)
-# Context-sensitive sermon prompt for chat/qwen; TranslateGemma uses examples
-# instead. A non-empty TRANSLATION_SYSTEM_PROMPT replaces the default.
+# Context-sensitive sermon prompt. A non-empty TRANSLATION_SYSTEM_PROMPT
+# replaces the default.
 TRANSLATION_SYSTEM_PROMPT = os.getenv("TRANSLATION_SYSTEM_PROMPT", "").strip() or (
     "You are an expert Islamic scholar and translator specialising in Classical "
     "and Modern Standard Arabic (Fusha), Islamic jurisprudence (Fiqh), Qur'anic "
@@ -235,9 +224,8 @@ TRANSLATION_SYSTEM_PROMPT = os.getenv("TRANSLATION_SYSTEM_PROMPT", "").strip() o
 # How many previous (source, translation) pairs to send as chat context so the
 # translator stays consistent across turns (0 disables the context). This is
 # the only way a VAD fragment ever sees the discourse it belongs to, which
-# matters most for pronouns and recurring names in a sermon. Every turn of
-# context is re-prefilled on each request, so it trades latency for quality;
-# 4 is a good balance, less for TranslateGemma's 2048-token input window.
+# matters most for pronouns and recurring names in a sermon. More context
+# trades latency for quality; 4 is a good balance.
 # With llama.cpp the context grows to twice this and then drops the oldest
 # half at once (see TranslationContext), so most prompts reuse the cached one.
 TRANSLATION_CONTEXT_TURNS = _env_int("TRANSLATION_CONTEXT_TURNS", 4, minimum=0)
@@ -252,10 +240,8 @@ if TRANSLATION_THINKING not in ("off", "low", "medium", "xhigh"):
 # again without thinking, so a turn is never lost to it.
 TRANSLATION_THINKING_TOKENS = _env_int("TRANSLATION_THINKING_TOKENS", 1024)
 # Fixed example pairs placed in front of every request as JSON [[source, target], ...].
-# For TranslateGemma this is the ONLY way to set register and terminology at
-# all: its official template hardcodes its own instruction and has no system
-# role, so a prompt cannot reach it - a worked example can. These never rotate
-# out and are never dropped when the input window gets tight.
+# A worked example sets register and terminology more reliably than an
+# instruction. These never rotate out of the context.
 TRANSLATION_SEED_CONTEXT = os.getenv("TRANSLATION_SEED_CONTEXT", "").strip()
 # Terms the translation must use, as "wrong=right" pairs separated by commas.
 # Applied to whole words only, so "Gott=Allah" rewrites "Gott" and leaves
@@ -319,15 +305,10 @@ ASR_TOKENS_PER_SECOND = _env_int("ASR_TOKENS_PER_SECOND", 25)
 TRANSLATION_TOKEN_RATIO = _env_positive_float("TRANSLATION_TOKEN_RATIO", 3.0)
 
 # --- TTS -------------------------------------------------------------------
-TTS_BACKEND = os.getenv("TTS_BACKEND", "phonon").strip().lower()
-if TTS_BACKEND not in ("phonon", "xtts"):
-    logger.warning("Invalid TTS_BACKEND=%r; using 'phonon' instead", TTS_BACKEND)
-    TTS_BACKEND = "phonon"
 # Phonon synthesises on the CPU, so by default its stage gets its own CPU
 # scheduler instead of waiting for the GPU slot held by ASR/translation.
-TTS_DEVICE = TTS_DEVICE or ("cpu" if TTS_BACKEND == "phonon" else "auto")
+TTS_DEVICE = TTS_DEVICE or "cpu"
 
-XTTS_MODEL_NAME = "tts_models/multilingual/multi-dataset/xtts_v2"
 # Phonon (Gradium): 40M-parameter TTS that runs faster than real time on a CPU,
 # so the TTS needs no GPU at all. The German checkpoint is gated on Hugging Face
 # (accept its terms, then HF_TOKEN) and licensed CC BY-NC 4.0 - NOT for
@@ -793,33 +774,13 @@ def _device_map(device: str):
     return {"": int(device.split(":")[1])} if device != "cpu" else {"": "cpu"}
 
 
-def _bf16_works(device: str) -> bool:
-    """Runs a real bfloat16 matmul; GPUs without bf16 tensor cores may emulate it."""
-    try:
-        probe = torch.ones((16, 16), dtype=torch.bfloat16, device=device)
-        return bool(torch.isfinite(probe @ probe).all().item())
-    except Exception:  # noqa: BLE001 - any failure means "not usable"
-        logger.debug("bfloat16 probe failed on %s", device, exc_info=True)
-        return False
-
-
 def translation_dtype(default, device: str):
-    """Translator activation dtype; see TRANSLATION_DTYPE."""
+    """Translator activation dtype (transformers engine); see TRANSLATION_DTYPE."""
     if TRANSLATION_DTYPE != "auto":
         if TRANSLATION_DTYPE not in ("float16", "bfloat16", "float32"):
             raise ValueError("TRANSLATION_DTYPE must be auto, float16, bfloat16, or float32.")
         return getattr(torch, TRANSLATION_DTYPE)
-    if TRANSLATION_BACKEND != "translategemma" or device == "cpu" or default != torch.float16:
-        return default
-    # Unsloth documents that Gemma 3 (1B-27B) activations exceed float16's range
-    # on T4-class GPUs. bfloat16 has float32's range; without bf16 tensor cores
-    # it is slower but correct.
-    if _bf16_works(device):
-        logger.info("TranslateGemma: using bfloat16 instead of float16 (Gemma 3 overflows float16).")
-        return torch.bfloat16
-    logger.warning("bfloat16 is not usable on %s; TranslateGemma falls back to float32 "
-                   "(more VRAM, slower).", device)
-    return torch.float32
+    return default
 
 
 def stage_schedulers() -> tuple[GpuScheduler, GpuScheduler, GpuScheduler]:
@@ -923,15 +884,11 @@ class AsrEngine:
 
 
 def load_chat_template(owner, load_kwargs: dict) -> None:
-    """Sets owner.backend/.processor/.tokenizer from TRANSLATION_MODEL."""
-    from transformers import AutoProcessor, AutoTokenizer
+    """Sets owner.backend/.tokenizer from TRANSLATION_MODEL."""
+    from transformers import AutoTokenizer
 
     owner.backend = TRANSLATION_BACKEND
-    if owner.backend == "translategemma":
-        owner.processor = AutoProcessor.from_pretrained(TRANSLATION_MODEL, **load_kwargs)
-        owner.tokenizer = owner.processor.tokenizer
-    else:
-        owner.tokenizer = AutoTokenizer.from_pretrained(TRANSLATION_MODEL, **load_kwargs)
+    owner.tokenizer = AutoTokenizer.from_pretrained(TRANSLATION_MODEL, **load_kwargs)
     if TRANSLATION_THINKING != "off" and not uses_thinking(owner):
         logger.warning("TRANSLATION_THINKING=%s is ignored: the chat template of %s has no thinking "
                        "mode.", TRANSLATION_THINKING, TRANSLATION_MODEL)
@@ -939,95 +896,13 @@ def load_chat_template(owner, load_kwargs: dict) -> None:
 
 def uses_thinking(owner) -> bool:
     """Whether this translator reasons before it answers (TRANSLATION_THINKING)."""
-    if TRANSLATION_THINKING == "off" or owner.backend == "translategemma":
+    if TRANSLATION_THINKING == "off":
         return False
     return "enable_thinking" in (getattr(owner.tokenizer, "chat_template", None) or "")
 
 
-# TranslateGemma's documented input context, shared by every model size.
-GEMMA_MAX_INPUT_TOKENS = 2048
-# Cleared once if the installed template refuses earlier turns, so a template
-# change downgrades to context-free translation instead of killing every turn.
-_gemma_context_supported = True
-_gemma_context_error = ""
-
-
-def _gemma_messages(text: str, context: list[tuple[str, str]]) -> list[dict]:
-    """TranslateGemma chat turns: its template knows only user and assistant.
-
-    The discourse context is therefore carried as previously translated turns
-    rather than as a prompt - which is the whole point for a sermon, where
-    pronouns and recurring names only resolve against what came before.
-    """
-    def request(source: str) -> dict:
-        return {
-            "role": "user",
-            "content": [{
-                "type": "text",
-                "source_lang_code": TRANSLATION_SOURCE_LANG,
-                "target_lang_code": TRANSLATION_TARGET_LANG,
-                "text": source,
-            }],
-        }
-
-    messages: list[dict] = []
-    for previous_source, previous_target in [*SEED_CONTEXT, *context]:
-        messages.append(request(previous_source))
-        # Its template rejects a content list on the assistant role.
-        messages.append({"role": "assistant", "content": previous_target})
-    messages.append(request(text))
-    return messages
-
-
-def _gemma_prompt(owner, messages: list[dict]):
-    """Renders the official template, then tokenizes - deliberately in two steps.
-
-    The processor's tokenizing path scans every message for images and assumes
-    each content is a list of dicts, while TranslateGemma's own template
-    requires the assistant role to carry a plain string. Rendering text-only is
-    the only way to satisfy both, and this agent never sends an image anyway.
-    """
-    prompt = owner.processor.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True,
-    )
-    bos = getattr(owner.tokenizer, "bos_token", None)
-    return owner.tokenizer(
-        prompt, add_special_tokens=not (bos and prompt.startswith(bos)), return_tensors="pt",
-    )
-
-
-def _gemma_inputs(owner, text: str, context: list[tuple[str, str]]):
-    """Token ids for TranslateGemma, with as much context as its input window fits."""
-    global _gemma_context_supported, _gemma_context_error
-
-    history = list(context) if _gemma_context_supported else []
-    while True:
-        try:
-            inputs = _gemma_prompt(owner, _gemma_messages(text, history))
-        except Exception as exc:  # noqa: BLE001 - without context this is a real failure
-            if not history:
-                raise
-            _gemma_context_error = f"{type(exc).__name__}: {exc}"
-            logger.warning("TranslateGemma's chat template rejected the earlier turns (%s); "
-                           "translating each turn in isolation from now on.",
-                           _gemma_context_error, exc_info=True)
-            _gemma_context_supported = False
-            history = []
-            continue
-        if inputs["input_ids"].shape[1] <= GEMMA_MAX_INPUT_TOKENS:
-            return inputs
-        if not history:
-            raise ValueError(
-                "TranslateGemma input exceeds its documented 2048-token input context. "
-                "Shorten MAX_UTTERANCE_SECONDS; source text was not truncated."
-            )
-        history.pop(0)  # the oldest context turn is the cheapest thing to lose
-
-
 def chat_inputs(owner, text: str, context: list[tuple[str, str]], thinking: bool = False):
     """Prompt token ids (with attention mask) on the CPU, from the official template."""
-    if owner.backend == "translategemma":
-        return _gemma_inputs(owner, text, context)
     messages: list[dict[str, str]] = []
     if TRANSLATION_SYSTEM_PROMPT:
         messages.append({"role": "system", "content": TRANSLATION_SYSTEM_PROMPT})
@@ -1111,7 +986,7 @@ def stream_translation(translator, text: str, context: list[tuple[str, str]], em
 
 
 class Translator:
-    """Qwen3 or TranslateGemma translator with token streaming.
+    """Chat-model translator (transformers engine) with token streaming.
 
     Streaming matters more than raw tokens/second here: the pipeline can start
     speaking the first clause while the rest is still being generated.
@@ -1153,13 +1028,13 @@ class Translator:
 
     @staticmethod
     def _load(dtype, device: str, load_kwargs: dict, four_bit: bool):
-        from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
+        from transformers import AutoModelForCausalLM
 
         extra = _dtype_kwargs(dtype)
         if four_bit:
             extra["quantization_config"] = _four_bit_config(dtype)
         return load_with_sdpa(
-            AutoModelForImageTextToText if TRANSLATION_BACKEND == "translategemma" else AutoModelForCausalLM,
+            AutoModelForCausalLM,
             TRANSLATION_MODEL,
             device_map=_device_map(device),
             **extra,
@@ -1409,7 +1284,7 @@ class LlamaServer:
 class LlamaCppTranslator:
     """TRANSLATION_MODEL served by llama.cpp (TRANSLATION_ENGINE=llamacpp).
 
-    The prompt is rendered and tokenized by the official processor, exactly as
+    The prompt is rendered and tokenized by the official tokenizer, exactly as
     for the transformers engine, and sent as token ids, so llama-server adds no
     second BOS and applies no template of its own. Decoding is greedy.
     """
@@ -1653,46 +1528,8 @@ def time_stretch(audio: np.ndarray, speed: float) -> np.ndarray:
     return np.divide(out, weight, out=np.zeros_like(out), where=weight > 1e-3)
 
 
-class XttsSynthesizer:
-    """XTTS-v2 voice (only used when TTS_BACKEND=xtts)."""
-
-    def __init__(self) -> None:
-        self.model = None
-        self.speaker = os.getenv("XTTS_SPEAKER", "").strip() or None
-        self.speaker_wav = os.getenv("XTTS_SPEAKER_WAV", "").strip() or None
-        self.sample_rate = AUDIO_SAMPLE_RATE
-
-    def load(self):
-        if self.model is not None:
-            return self.model
-        if self.speaker_wav and not Path(self.speaker_wav).is_file():
-            raise RuntimeError(f"XTTS speaker file not found: {self.speaker_wav}")
-        from TTS.api import TTS
-
-        _, device = pick_device_dtype(TTS_DEVICE)
-        self.model = TTS(XTTS_MODEL_NAME, gpu=False, progress_bar=False).to(device)
-        if not self.speaker and not self.speaker_wav:
-            speakers = self.model.speakers or []
-            if not speakers:
-                raise RuntimeError("XTTS has no default voice; configure XTTS_SPEAKER_WAV.")
-            self.speaker = speakers[0]
-        rate = getattr(getattr(self.model, "synthesizer", None), "output_sample_rate", None)
-        self.sample_rate = int(rate or AUDIO_SAMPLE_RATE)
-        return self.model
-
-    def synthesize(self, text: str) -> np.ndarray:
-        model = self.load()
-        options = {"text": text, "language": TRANSLATION_TARGET_LANG}
-        if self.speaker_wav:
-            options["speaker_wav"] = self.speaker_wav
-        elif self.speaker:
-            options["speaker"] = self.speaker
-        audio = np.asarray(model.tts(**options), dtype=np.float32).reshape(-1)
-        return _resample(audio, self.sample_rate, AUDIO_SAMPLE_RATE)
-
-
 class PhononSynthesizer:
-    """Gradium Phonon via its `ptts` Python package (TTS_BACKEND=phonon).
+    """Gradium Phonon via its `ptts` Python package.
 
     Runs on the CPU in its own Rust runtime, so it neither needs a GPU nor
     competes with the ASR and translator for VRAM.
@@ -1740,12 +1577,10 @@ class PhononSynthesizer:
 
 
 class SpeechSynthesizer:
-    """Spoken output for the translation; the engine is picked by TTS_BACKEND."""
-
-    _ENGINES = {"phonon": PhononSynthesizer, "xtts": XttsSynthesizer}
+    """Spoken output for the translation (Phonon), serialised by a lock."""
 
     def __init__(self) -> None:
-        self.engine = self._ENGINES.get(TTS_BACKEND, PhononSynthesizer)()
+        self.engine = PhononSynthesizer()
         self._lock = threading.Lock()
 
     def load(self) -> None:
@@ -2454,12 +2289,6 @@ def prepare_models() -> tuple[AsrEngine, Translator, SpeechSynthesizer]:
                 device, translation_device, TRANSLATION_ENGINE, tts_device)
     if TORCH_CPU_THREADS:
         torch.set_num_threads(TORCH_CPU_THREADS)
-    if TRANSLATION_BACKEND == "translategemma":
-        logger.info(
-            "TranslateGemma uses its official %s->%s template; the Qwen system prompt is not "
-            "used, and the rolling context travels as earlier user/assistant turns (%d).",
-            TRANSLATION_SOURCE_LANG, TRANSLATION_TARGET_LANG, TRANSLATION_CONTEXT_TURNS,
-        )
     server = None
     if TRANSLATION_ENGINE == "llamacpp":
         # Loads the GGUF in its own process while the ASR and TTS load below.
@@ -2475,10 +2304,10 @@ def prepare_models() -> tuple[AsrEngine, Translator, SpeechSynthesizer]:
 
     load_silero_vad()  # Cache the VAD weights before the first speaker thread starts.
 
-    # Load the TTS before the translator: if it uses the GPU (XTTS), the
-    # translator's 4-bit OOM fallback then accounts for it.
+    # Load the TTS before the translator, so the translator's 4-bit OOM
+    # fallback (transformers engine) sees what is really left.
     speech = SpeechSynthesizer()
-    logger.info("Preloading %s so the first spoken turn is fast ...", TTS_BACKEND)
+    logger.info("Preloading Phonon so the first spoken turn is fast ...")
     speech.load()
     audio = speech.synthesize("Guten Morgen.")
     if audio.size == 0 or not np.isfinite(audio).all():
@@ -2602,8 +2431,8 @@ async def run_room(asr: AsrEngine, translator: Translator, speech: SpeechSynthes
 
 
 async def main() -> None:
-    # asyncio.to_thread shares one executor; Colab's 2 vCPUs would otherwise
-    # cap it at six threads for ASR, translation, TTS and the VAD handoff.
+    # asyncio.to_thread shares one executor; on a machine with few vCPUs it would
+    # otherwise cap it at six threads for ASR, translation, TTS and the VAD handoff.
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=8, thread_name_prefix="model", initializer=pin_cuda_device)
     )
@@ -2629,11 +2458,8 @@ async def main() -> None:
     logger.info("Translation model: %s (%s)", TRANSLATION_MODEL,
                 f"llama.cpp, {LLAMA_GGUF_FILE}" if TRANSLATION_ENGINE == "llamacpp"
                 else "4-bit" if TRANSLATION_4BIT else "fp16/bf16")
-    if TTS_BACKEND == "phonon":
-        logger.info("TTS backend: phonon (%s, voice: %s, CPU; CC BY-NC 4.0 for 40m models)",
-                    PHONON_MODEL, PHONON_VOICE or "model default")
-    else:
-        logger.info("TTS backend: xtts")
+    logger.info("TTS: Phonon (%s, voice: %s, CPU; CC BY-NC 4.0 for 40m models)",
+                PHONON_MODEL, PHONON_VOICE or "model default")
     logger.info(
         "Pipeline: %d GPU slot(s), streaming TTS %s, live captions %s",
         GPU_CONCURRENCY,
@@ -2650,11 +2476,8 @@ async def main() -> None:
     if TRANSLATION_THINKING != "off":
         logger.info("Translation thinking: %s, up to %d reasoning tokens (never shown or spoken)",
                     TRANSLATION_THINKING, TRANSLATION_THINKING_TOKENS)
-    logger.info("Translation profile: %d seed example(s), %d glossary term(s)%s",
-                len(SEED_CONTEXT), len(GLOSSARY),
-                "" if SEED_CONTEXT or TRANSLATION_BACKEND != "translategemma" else
-                " - WARNING: TranslateGemma ignores the system prompt, so without seed "
-                "examples it translates with its own generic instruction only")
+    logger.info("Translation profile: %d seed example(s), %d glossary term(s)",
+                len(SEED_CONTEXT), len(GLOSSARY))
     logger.info("Max utterance length: %.2f s", MAX_UTTERANCE_SECONDS)
     logger.info("End-of-speech silence: %.2f s", END_SILENCE_SECONDS)
     logger.info("Max generated tokens per pass: %d", MAX_GEN_TOKENS)
