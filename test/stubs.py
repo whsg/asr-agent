@@ -1,6 +1,6 @@
 """Importable stubs for the GPU/LiveKit dependencies used by bot.py.
 
-The real models are not importable outside Colab, so the tests and the
+The real models are not importable without a GPU runtime, so the tests and the
 benchmark replace them with controllable fakes and exercise the scheduling and
 streaming logic of `bot.py` instead.
 """
