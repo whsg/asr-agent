@@ -3,67 +3,76 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Arabic-German Live Translation</title>
+    <title>Khutba Live – Arabisch / Deutsch</title>
     <style>
       :root {
         color-scheme: light;
-        font-family: system-ui, sans-serif;
-        background: #f3f5f8;
-        color: #172033;
+        --bg: #f2f4f8;
+        --panel: #ffffff;
+        --line: #e3e8f0;
+        --text: #172033;
+        --muted: #5b6880;
+        --faint: #98a2b5;
+        --accent: #2256d8;
+        --ok: #16a34a;
+        --warn: #d97706;
+        --error: #dc2626;
+        --fs: 1.15rem;
+        font-family: system-ui, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
       }
+
+      * { box-sizing: border-box; }
 
       body {
-        max-width: 860px;
-        margin: 0 auto;
-        padding: 40px 20px;
-      }
-
-      main {
-        padding: 28px;
-        border-radius: 16px;
-        background: white;
-        box-shadow: 0 8px 32px #16213e12;
-      }
-
-      h1 {
-        margin-top: 0;
-        font-size: 1.7rem;
-      }
-
-      .controls {
+        margin: 0;
+        height: 100vh;
         display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin: 24px 0;
+        flex-direction: column;
       }
+
+      button, select, input { font: inherit; }
 
       button {
-        padding: 11px 18px;
+        padding: 8px 14px;
         border: 0;
         border-radius: 8px;
-        background: #2256d8;
+        background: var(--accent);
         color: white;
-        font: inherit;
         cursor: pointer;
+        white-space: nowrap;
       }
 
-      button.secondary {
-        background: #e8edf7;
-        color: #1d2b4a;
+      button.secondary { background: #e8edf7; color: #1d2b4a; }
+      button.ghost { background: transparent; color: var(--muted); padding: 6px 10px; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+      /* --- Top bar ------------------------------------------------------- */
+      header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        padding: 12px 20px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
       }
 
-      button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
+      header h1 { margin: 0 8px 0 0; font-size: 1.15rem; }
+
+      .group { display: inline-flex; align-items: center; gap: 8px; }
+      .spacer { flex: 1; }
+
+      #mic { max-width: 260px; padding: 7px; border: 1px solid var(--line); border-radius: 8px; }
+      #level { width: 90px; }
 
       .badge {
         display: inline-flex;
         align-items: center;
         gap: 7px;
-        color: #4a5872;
-        font-size: 0.95rem;
+        color: var(--muted);
+        font-size: 0.9rem;
       }
 
       .badge::before {
@@ -74,190 +83,191 @@
         background: #c3c9d5;
       }
 
-      .badge[data-state="ok"]::before {
-        background: #16a34a;
-      }
-
-      .badge[data-state="warn"]::before {
-        background: #f59e0b;
-      }
-
-      .badge[data-state="error"]::before {
-        background: #dc2626;
-      }
-
-      .hidden {
-        display: none !important;
-      }
-
-      .asr-modes {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-        margin: 4px 0 16px;
-        color: #34425b;
-      }
-
-      .asr-modes-label {
-        font-weight: 600;
-        color: #4a5872;
-        font-size: 0.95rem;
-      }
-
-      .asr-modes label.option {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        cursor: pointer;
-      }
-
-      .option-group {
-        display: inline-flex;
-        align-items: center;
-        gap: 10px;
-      }
-
-      .panes {
-        display: grid;
-        grid-template-columns: 1fr;
-        gap: 16px;
-        align-items: start;
-      }
-
-      .pane-caption {
-        display: block;
-        margin: 0 0 6px;
-        color: #4a5872;
-        font-size: 0.9rem;
-        font-weight: 600;
-      }
-
-      .asr-text {
-        height: 50vh;
-        min-height: 220px;
-        overflow-y: auto;
-        padding: 20px;
-        border: 1px solid #e0e5ee;
-        border-radius: 10px;
-        background: #fbfcfe;
-        font-size: 1.45rem;
-        line-height: 1.9;
-        overflow-wrap: anywhere;
-      }
-
-      .asr-text:empty::before {
-        content: attr(data-placeholder);
-        color: #9aa3b5;
-        font-size: 1rem;
-      }
-
-      .asr-text p {
-        margin: 0 0 0.35em;
-      }
-
-      .asr-text .interim {
-        color: #8a94a8;
-      }
-
-      .mic-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-bottom: 20px;
-      }
-
-      .mic-row select {
-        flex: 1 1 260px;
-        min-width: 0;
-        padding: 9px;
-      }
-
-      .audio-option {
-        display: inline-flex;
-        align-items: center;
-        gap: 9px;
-        margin: 0 0 20px;
-        color: #34425b;
-      }
-
-      .language-label {
-        margin: 20px 0 8px;
-        color: #4a5872;
-        font-size: 0.9rem;
-        font-weight: 600;
-      }
-
-      #translations {
-        height: 24vh;
-        min-height: 120px;
-        overflow-y: auto;
-        padding: 18px 20px;
-        border: 1px solid #e0e5ee;
-        border-radius: 10px;
-        background: #fff;
-        font-size: 1.3rem;
-        line-height: 1.7;
-        overflow-wrap: anywhere;
-      }
-
-      #translations:empty::before {
-        content: attr(data-placeholder);
-        color: #9aa3b5;
-        font-size: 1rem;
-      }
-
-      #translations p {
-        margin: 0 0 0.5em;
-      }
-
-      #audio-output audio {
-        display: none;
-      }
-
-      #level {
-        width: 140px;
-      }
+      .badge[data-state="ok"]::before { background: var(--ok); }
+      .badge[data-state="warn"]::before { background: var(--warn); }
+      .badge[data-state="error"]::before { background: var(--error); }
 
       #warning {
+        margin: 0;
+        padding: 8px 20px;
+        background: #fef2f2;
         color: #b42318;
-        margin: 0 0 16px;
+      }
+
+      /* --- Statistics and tools ------------------------------------------ */
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        flex-wrap: wrap;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--line);
+        background: #fafbfd;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+
+      .stat b { color: var(--text); font-variant-numeric: tabular-nums; }
+      .stat.warn b { color: var(--warn); }
+      .stat.error b { color: var(--error); }
+
+      .toolbar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+      /* --- Side-by-side log ------------------------------------------------ */
+      .log-wrap { position: relative; flex: 1; min-height: 0; }
+
+      #log {
+        height: 100%;
+        overflow-y: auto;
+        background: var(--panel);
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: 64px 1fr 1fr 170px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .row.head {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: #f7f9fc;
+        font-size: 0.8rem;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .row > div { padding: 12px 14px; min-width: 0; }
+      .row.head > div { padding: 9px 14px; }
+
+      .meta { color: var(--faint); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+      .meta .num { display: block; color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+
+      .ar {
+        direction: rtl;
+        text-align: right;
+        font-family: "Noto Naskh Arabic", "Amiri", "Segoe UI", system-ui, sans-serif;
+        font-size: calc(var(--fs) * 1.2);
+        line-height: 1.9;
+        border-left: 1px solid var(--line);
+        border-right: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+
+      .ar .part + .part::before { content: " · "; color: var(--faint); }
+      .ar .interim { color: var(--faint); }
+
+      .de {
+        font-size: var(--fs);
+        line-height: 1.65;
+        border-right: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+
+      .de.streaming { color: var(--muted); }
+      .de:empty::before { content: "…"; color: var(--faint); }
+
+      .status { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+
+      .chip {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: #eef1f6;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+
+      .chip.ok { background: #e8f6ee; color: #11803b; }
+      .chip.busy { background: #eaf0fe; color: var(--accent); }
+      .chip.warn { background: #fff4e5; color: #b45309; }
+      .chip.error { background: #fdecec; color: #b42318; }
+
+      .row.flag-error { background: #fff7f7; }
+      .row.flag-warn { background: #fffbf2; }
+      .row.fresh { animation: fresh 1.2s ease-out; }
+      @keyframes fresh { from { background: #eef4ff; } }
+
+      #log.only-flags .row.item:not(.flag-warn):not(.flag-error) { display: none; }
+
+      .empty {
+        padding: 48px 20px;
+        text-align: center;
+        color: var(--faint);
+      }
+
+      #jump {
+        position: absolute;
+        right: 24px;
+        bottom: 20px;
+        box-shadow: 0 6px 20px #16213e30;
+      }
+
+      #audio-output audio { display: none; }
+
+      @media (max-width: 900px) {
+        .row { grid-template-columns: 1fr; }
+        .row.head { display: none; }
+        .ar, .de { border: 0; }
+        .row > div { padding: 8px 14px; }
+        .status { flex-direction: row; flex-wrap: wrap; }
       }
     </style>
   </head>
   <body>
-    <main>
-      <h1>Arabic-German Live Translation</h1>
-      <p>Speak Arabic. The recognized text and the German translation appear after each pause.</p>
-      <div class="controls">
-        <button id="start" type="button">Start microphone</button>
-        <button id="stop" type="button" disabled>Stop</button>
-        <span id="status" class="badge" role="status">Ready</span>
-        <span id="bot" class="badge">ASR bot: not connected</span>
+    <header>
+      <h1>Khutba Live · Arabisch → Deutsch</h1>
+      <div class="group">
+        <button id="start" type="button">Mikrofon starten</button>
+        <button id="stop" type="button" class="secondary" disabled>Stopp</button>
       </div>
-      <div class="mic-row">
-        <select id="mic" aria-label="Microphone"><option value="">Default microphone</option></select>
-        <meter id="level" min="0" max="1" value="0" aria-label="Microphone level"></meter>
+      <div class="group">
+        <select id="mic" aria-label="Mikrofon"><option value="">Standard-Mikrofon</option></select>
+        <meter id="level" min="0" max="1" value="0" aria-label="Mikrofonpegel"></meter>
       </div>
-      <label class="audio-option"><input id="audio-enabled" type="checkbox"> German speech output</label>
-      <p class="asr-modes-label">ASR model: Cohere Transcribe Arabic</p>
-      <p id="warning" role="alert" hidden>The microphone is not producing a signal. Choose a different microphone and make sure it is not muted in the system.</p>
-      <p class="language-label">Arabic</p>
-      <div id="panes" class="panes">
-        <div class="pane" id="pane-cohere">
-          <p class="pane-caption">Cohere Transcribe Arabic</p>
-          <div id="transcript-cohere" class="asr-text" lang="ar" dir="rtl" aria-live="polite" data-placeholder="Recognized text appears here ..."></div>
+      <label class="group"><input id="audio-enabled" type="checkbox"> Deutsche Sprachausgabe</label>
+      <span class="spacer"></span>
+      <span id="status" class="badge" role="status">Bereit</span>
+      <span id="bot" class="badge">Bot: nicht verbunden</span>
+    </header>
+    <p id="warning" role="alert" hidden>Das Mikrofon liefert kein Signal. Wähle ein anderes Mikrofon und prüfe, ob es im System stummgeschaltet ist.</p>
+
+    <div class="toolbar">
+      <span class="stat">Sätze <b id="stat-rows">0</b></span>
+      <span class="stat">übersetzt <b id="stat-done">0</b></span>
+      <span class="stat error" title="Arabischer Text ohne deutsche Übersetzung">ohne Übersetzung <b id="stat-missing">0</b></span>
+      <span class="stat warn" title="Deutsch deutlich kürzer als das Arabische, ohne Längensteuerung">auffällig kurz <b id="stat-short">0</b></span>
+      <span class="stat" title="Von der Längensteuerung knapper übersetzt">gekürzt <b id="stat-limited">0</b></span>
+      <span class="stat" title="Arabischer Text fertig bis deutsche Übersetzung fertig">Ø Verzögerung <b id="stat-latency">–</b></span>
+      <span class="spacer"></span>
+      <label><input id="only-flags" type="checkbox"> Nur Auffälligkeiten</label>
+      <span class="group">
+        <button id="font-down" class="ghost" type="button" title="Schrift kleiner">A−</button>
+        <button id="font-up" class="ghost" type="button" title="Schrift größer">A+</button>
+      </span>
+      <button id="copy" class="secondary" type="button" title="Als Tabelle kopieren (z. B. für Excel)">Kopieren</button>
+      <button id="export" class="secondary" type="button">CSV exportieren</button>
+      <button id="clear" class="secondary" type="button">Leeren</button>
+    </div>
+
+    <div class="log-wrap">
+      <div id="log" aria-live="polite">
+        <div class="row head">
+          <div>#</div>
+          <div style="text-align:right">Arabisch (gesprochen)</div>
+          <div>Deutsch (übersetzt)</div>
+          <div>Status</div>
         </div>
+        <div id="empty" class="empty">Starte das Mikrofon. Jeder Satz erscheint hier mit seiner Übersetzung daneben.</div>
       </div>
-      <p class="language-label">German</p>
-      <div id="translations" lang="de" dir="ltr" aria-live="polite" data-placeholder="The German translation appears here ..."></div>
-      <div id="audio-output" aria-hidden="true"></div>
-      <div class="controls">
-        <button id="copy" class="secondary" type="button">Copy text</button>
-        <button id="clear" class="secondary" type="button">Clear</button>
-      </div>
-    </main>
+      <button id="jump" type="button" hidden>↓ Zu den neuesten Sätzen</button>
+    </div>
+    <div id="audio-output" aria-hidden="true"></div>
 
     <script type="module">
       import { Room, RoomEvent, Track } from "https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.esm.mjs";
@@ -267,6 +277,10 @@
       const TRANSLATION_TOPIC = "asr-translation";
       const SETTINGS_TOPIC = "asr-settings";
       const SILENT_LEVEL = 0.002;
+      // A finished Arabic line without any translation after this long is flagged.
+      const MISSING_AFTER_MS = 15000;
+      // German usually needs more words than Arabic; far fewer hints at an omission.
+      const SHORT_RATIO = 0.7;
 
       const $ = (selector) => document.querySelector(selector);
       const startButton = $("#start");
@@ -276,18 +290,24 @@
       const micSelect = $("#mic");
       const levelMeter = $("#level");
       const warning = $("#warning");
-      const translations = $("#translations");
       const audioEnabled = $("#audio-enabled");
       const audioOutput = $("#audio-output");
+      const log = $("#log");
+      const emptyHint = $("#empty");
+      const jumpButton = $("#jump");
       const copyButton = $("#copy");
-      const clearButton = $("#clear");
       const decoder = new TextDecoder();
       const encoder = new TextEncoder();
-      const translationLines = new Map();
 
-      const transcriptPane = { element: $("#transcript-cohere"), lines: new Map() };
+      // One row per translated unit. Segments the bot merged into one sentence
+      // are folded into the row of the first one.
+      const rows = [];
+      const rowOf = new Map();
       let room;
       let meter;
+      let follow = true;
+
+      // --- Badges, microphone ------------------------------------------------
 
       function setBadge(element, text, state = "") {
         element.textContent = text;
@@ -297,10 +317,10 @@
       const setStatus = (text, state) => setBadge(statusBadge, text, state);
 
       function updateBotStatus() {
-        if (!room) return setBadge(botBadge, "ASR bot: not connected");
+        if (!room) return setBadge(botBadge, "Bot: nicht verbunden");
         const present = [...room.remoteParticipants.values()].some((p) => p.identity === BOT_IDENTITY);
-        if (present) setBadge(botBadge, "ASR bot ready", "ok");
-        else setBadge(botBadge, "ASR bot missing - start runpod-start.sh on the Pod", "warn");
+        if (present) setBadge(botBadge, "Bot bereit", "ok");
+        else setBadge(botBadge, "Bot fehlt – läuft der Pod?", "warn");
       }
 
       async function refreshMicrophones() {
@@ -310,7 +330,7 @@
         if (!devices.length) return;
         const wanted = room?.getActiveDevice("audioinput") || micSelect.value || localStorage.getItem("micId");
         micSelect.replaceChildren(
-          ...devices.map((device, index) => new Option(device.label || `Microphone ${index + 1}`, device.deviceId)),
+          ...devices.map((device, index) => new Option(device.label || `Mikrofon ${index + 1}`, device.deviceId)),
         );
         if (devices.some((device) => device.deviceId === wanted)) micSelect.value = wanted;
       }
@@ -347,50 +367,190 @@
         meter = { timer, context };
       }
 
-      // One line per utterance: interim text is replaced in place, the final text locks it.
-      function showTranscript({ type, id, text }) {
-        const pane = transcriptPane;
-        let line = pane.lines.get(id);
-        if (line?.classList.contains("final")) return;
+      // --- Rows ----------------------------------------------------------------
+
+      const words = (text) => (text.trim() ? text.trim().split(/\s+/).length : 0);
+      const clock = (ms) => new Date(ms).toLocaleTimeString("de-DE");
+      const seconds = (ms) => `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+
+      function createRow(id) {
+        const element = document.createElement("div");
+        element.className = "row item fresh";
+        element.innerHTML = `
+          <div class="meta"><span class="num"></span><span class="time"></span></div>
+          <div class="ar" lang="ar" dir="rtl"></div>
+          <div class="de" lang="de"></div>
+          <div class="status"></div>`;
+        const row = {
+          id,
+          element,
+          parts: new Map(),
+          de: "",
+          deFinal: false,
+          limit: null,
+          createdAt: Date.now(),
+          arFinalAt: 0,
+          deFinalAt: 0,
+        };
+        element.querySelector(".time").textContent = clock(row.createdAt);
+        rows.push(row);
+        log.append(element);
+        emptyHint.hidden = true;
+        return row;
+      }
+
+      function rowFor(id) {
+        let row = rowOf.get(id);
+        if (!row) {
+          row = createRow(id);
+          rowOf.set(id, row);
+        }
+        return row;
+      }
+
+      function removeRow(row) {
+        row.element.remove();
+        rows.splice(rows.indexOf(row), 1);
+        for (const [id, owner] of rowOf) if (owner === row) rowOf.delete(id);
+        emptyHint.hidden = rows.length > 0;
+      }
+
+      // The bot merged later segments into this translation: move their Arabic here.
+      function fold(row, partIds) {
+        for (const partId of partIds) {
+          const other = rowOf.get(partId);
+          if (other && other !== row) {
+            for (const [id, part] of other.parts) row.parts.set(id, part);
+            row.arFinalAt = Math.max(row.arFinalAt, other.arFinalAt);
+            removeRow(other);
+          }
+          rowOf.set(partId, row);
+          if (!row.parts.has(partId)) row.parts.set(partId, { text: "", final: true });
+        }
+        const order = new Map(partIds.map((id, index) => [id, index]));
+        row.parts = new Map([...row.parts].sort(([a], [b]) => (order.get(a) ?? 99) - (order.get(b) ?? 99)));
+      }
+
+      function arabicOf(row) {
+        return [...row.parts.values()].map((part) => part.text).filter(Boolean).join(" ");
+      }
+
+      function arabicFinal(row) {
+        return row.parts.size > 0 && [...row.parts.values()].every((part) => part.final);
+      }
+
+      function assess(row, now = Date.now()) {
+        const chips = [];
+        let flag = "";
+        const arFinal = arabicFinal(row);
+        if (!arFinal) chips.push(["busy", "spricht …"]);
+        else if (!row.de) {
+          if (now - row.arFinalAt > MISSING_AFTER_MS) {
+            chips.push(["error", "keine Übersetzung"]);
+            flag = "error";
+          } else chips.push(["busy", "wartet auf Übersetzung"]);
+        } else if (!row.deFinal) chips.push(["busy", "übersetzt …"]);
+        else {
+          chips.push(["ok", `fertig · ${seconds(Math.max(0, row.deFinalAt - row.arFinalAt))}`]);
+          const ratio = words(row.de) / Math.max(1, words(arabicOf(row)));
+          if (row.limit) chips.push(["", `gekürzt ≤ ${row.limit} Wörter`]);
+          else if (words(arabicOf(row)) >= 4 && ratio < SHORT_RATIO) {
+            chips.push(["warn", "auffällig kurz"]);
+            flag = "warn";
+          }
+        }
+        if (row.parts.size > 1) chips.push(["", `${row.parts.size} Teile zusammengeführt`]);
+        return { chips, flag };
+      }
+
+      function render(row) {
+        const { element } = row;
+        const ar = element.querySelector(".ar");
+        ar.replaceChildren(...[...row.parts.values()].filter((part) => part.text).map((part) => {
+          const span = document.createElement("span");
+          span.className = part.final ? "part" : "part interim";
+          span.textContent = part.text;
+          return span;
+        }));
+        const de = element.querySelector(".de");
+        de.textContent = row.de;
+        de.classList.toggle("streaming", Boolean(row.de) && !row.deFinal);
+        const { chips, flag } = assess(row);
+        element.querySelector(".status").replaceChildren(...chips.map(([kind, text]) => {
+          const chip = document.createElement("span");
+          chip.className = `chip ${kind}`;
+          chip.textContent = text;
+          return chip;
+        }));
+        element.classList.toggle("flag-warn", flag === "warn");
+        element.classList.toggle("flag-error", flag === "error");
+      }
+
+      function renumber() {
+        rows.forEach((row, index) => (row.element.querySelector(".num").textContent = index + 1));
+      }
+
+      function updateStats() {
+        const now = Date.now();
+        let done = 0, missing = 0, short = 0, limited = 0, latency = 0;
+        for (const row of rows) {
+          const { flag } = assess(row, now);
+          if (row.deFinal && row.de) {
+            done += 1;
+            latency += Math.max(0, row.deFinalAt - row.arFinalAt);
+          }
+          if (flag === "error") missing += 1;
+          if (flag === "warn") short += 1;
+          if (row.limit) limited += 1;
+        }
+        $("#stat-rows").textContent = rows.length;
+        $("#stat-done").textContent = done;
+        $("#stat-missing").textContent = missing;
+        $("#stat-short").textContent = short;
+        $("#stat-limited").textContent = limited;
+        $("#stat-latency").textContent = done ? seconds(latency / done) : "–";
+      }
+
+      function refresh(row) {
+        render(row);
+        renumber();
+        updateStats();
+        if (follow) log.scrollTop = log.scrollHeight;
+        else jumpButton.hidden = false;
+      }
+
+      // --- Messages from the bot -----------------------------------------------
+
+      function onTranscript({ type, id, text }) {
+        const row = rowOf.get(id);
+        if (row?.parts.get(id)?.final) return;
         if (type === "final" && !text) {
-          line?.remove();
-          pane.lines.delete(id);
+          if (!row) return;
+          row.parts.delete(id);
+          rowOf.delete(id);
+          if (!row.parts.size && !row.de) removeRow(row);
+          else render(row);
+          renumber();
+          updateStats();
           return;
         }
-        const atBottom = pane.element.scrollHeight - pane.element.scrollTop - pane.element.clientHeight < 48;
-        if (!line) {
-          line = document.createElement("p");
-          pane.lines.set(id, line);
-          pane.element.append(line);
+        const target = row || rowFor(id);
+        target.parts.set(id, { text, final: type === "final" });
+        if (type === "final") target.arFinalAt = Date.now();
+        refresh(target);
+      }
+
+      function onTranslation({ id, text, parts, final, limit }) {
+        const row = rowFor(id);
+        if (Array.isArray(parts) && parts.length) fold(row, parts);
+        if (row.deFinal) return;
+        row.de = text;
+        if (final) {
+          row.deFinal = true;
+          row.deFinalAt = Date.now();
+          row.limit = Number.isInteger(limit) ? limit : null;
         }
-        line.textContent = text;
-        line.className = type;
-        if (atBottom) pane.element.scrollTop = pane.element.scrollHeight;
-      }
-
-      function showTranslation({ id, text }) {
-        let line = translationLines.get(id);
-        if (!line) {
-          line = document.createElement("p");
-          translationLines.set(id, line);
-          translations.append(line);
-        }
-        line.textContent = text;
-        translations.scrollTop = translations.scrollHeight;
-      }
-
-      function onTrackSubscribed(track, _publication, participant) {
-        if (participant.identity !== BOT_IDENTITY || track.kind !== Track.Kind.Audio) return;
-        const element = track.attach();
-        element.autoplay = true;
-        element.muted = !audioEnabled.checked;
-        audioOutput.replaceChildren(element);
-        element.play().catch(() => setStatus("Browser blocked audio playback", "warn"));
-      }
-
-      function onTrackUnsubscribed(track, _publication, participant) {
-        if (participant.identity !== BOT_IDENTITY) return;
-        track.detach().forEach((element) => element.remove());
+        refresh(row);
       }
 
       function onData(payload, _participant, _kind, topic) {
@@ -400,15 +560,28 @@
         } catch {
           return;
         }
-        if (message.type === "translation") {
-          if (topic === TRANSLATION_TOPIC) showTranslation(message);
-          return;
-        }
-        if (topic !== TOPIC_COHERE) return;
-        if (message.type !== "interim" && message.type !== "final") return;
         if (typeof message.id !== "string" || typeof message.text !== "string") return;
-        showTranscript(message);
+        if (topic === TRANSLATION_TOPIC && message.type === "translation") onTranslation(message);
+        else if (topic === TOPIC_COHERE && (message.type === "interim" || message.type === "final")) onTranscript(message);
       }
+
+      // --- Audio ---------------------------------------------------------------
+
+      function onTrackSubscribed(track, _publication, participant) {
+        if (participant.identity !== BOT_IDENTITY || track.kind !== Track.Kind.Audio) return;
+        const element = track.attach();
+        element.autoplay = true;
+        element.muted = !audioEnabled.checked;
+        audioOutput.replaceChildren(element);
+        element.play().catch(() => setStatus("Browser blockiert die Audiowiedergabe", "warn"));
+      }
+
+      function onTrackUnsubscribed(track, _publication, participant) {
+        if (participant.identity !== BOT_IDENTITY) return;
+        track.detach().forEach((element) => element.remove());
+      }
+
+      // --- Session -------------------------------------------------------------
 
       function createRoom() {
         const newRoom = new Room({
@@ -422,11 +595,11 @@
           .on(RoomEvent.TrackUnsubscribed, onTrackUnsubscribed)
           .on(RoomEvent.ParticipantConnected, updateBotStatus)
           .on(RoomEvent.ParticipantDisconnected, updateBotStatus)
-          .on(RoomEvent.Reconnecting, () => setStatus("Connection interrupted - reconnecting ...", "warn"))
-          .on(RoomEvent.Reconnected, () => setStatus("Live - speak Arabic", "ok"))
+          .on(RoomEvent.Reconnecting, () => setStatus("Verbindung unterbrochen – verbinde neu …", "warn"))
+          .on(RoomEvent.Reconnected, () => setStatus("Live – Arabisch sprechen", "ok"))
           .on(RoomEvent.MediaDevicesChanged, () => refreshMicrophones().catch(() => {}))
           .on(RoomEvent.Disconnected, () => {
-            if (room === newRoom) teardown("Connection lost", "error");
+            if (room === newRoom) teardown("Verbindung verloren", "error");
           });
         return newRoom;
       }
@@ -445,12 +618,12 @@
       async function start() {
         startButton.disabled = true;
         audioEnabled.disabled = true;
-        setStatus("Connecting ...", "warn");
+        setStatus("Verbinde …", "warn");
         try {
           const response = await fetch("/api/session", { method: "POST" });
           if (!response.ok) {
             const body = await response.json().catch(() => ({}));
-            throw new Error(body.detail || `Backend error (${response.status})`);
+            throw new Error(body.detail || `Serverfehler (${response.status})`);
           }
           const session = await response.json();
           room = createRoom();
@@ -461,9 +634,9 @@
           await refreshMicrophones();
           startMeter();
           stopButton.disabled = false;
-          setStatus("Live - speak Arabic", "ok");
+          setStatus("Live – Arabisch sprechen", "ok");
         } catch (error) {
-          await teardown(`Error: ${error.message}`, "error");
+          await teardown(`Fehler: ${error.message}`, "error");
         }
       }
 
@@ -486,52 +659,99 @@
           await room.switchActiveDevice("audioinput", micSelect.value);
           startMeter();
         } catch (error) {
-          setStatus(`Error: ${error.message}`, "error");
+          setStatus(`Fehler: ${error.message}`, "error");
         }
-      }
-
-      async function copyTranscript() {
-        const text = [...transcriptPane.lines.values()]
-          .filter((line) => line.classList.contains("final"))
-          .map((line) => line.textContent)
-          .filter(Boolean)
-          .join("\n");
-        if (!text) return;
-        try {
-          await navigator.clipboard.writeText(text);
-          copyButton.textContent = "Copied";
-        } catch {
-          copyButton.textContent = "Copy not possible";
-        }
-        setTimeout(() => (copyButton.textContent = `Copy text`), 1500);
-      }
-
-      function clearTranscript() {
-        transcriptPane.element.replaceChildren();
-        transcriptPane.lines.clear();
-        translations.replaceChildren();
-        translationLines.clear();
       }
 
       function sendSettings() {
         if (!room) return;
         room.localParticipant.publishData(
-          encoder.encode(
-            JSON.stringify({
-              type: "settings",
-              audio_output: audioEnabled.checked,
-            }),
-          ),
+          encoder.encode(JSON.stringify({ type: "settings", audio_output: audioEnabled.checked })),
           { reliable: true, topic: SETTINGS_TOPIC },
         );
       }
 
+      // --- Tools ---------------------------------------------------------------
+
+      function table() {
+        return rows.map((row, index) => {
+          const { chips } = assess(row);
+          return {
+            nr: index + 1,
+            zeit: clock(row.createdAt),
+            arabisch: arabicOf(row),
+            deutsch: row.de,
+            status: chips.map(([, text]) => text).join(", "),
+          };
+        });
+      }
+
+      async function copyTable() {
+        const clean = (value) => String(value).replace(/[\t\n]+/g, " ");
+        const lines = [["Nr", "Zeit", "Arabisch", "Deutsch", "Status"].join("\t"),
+          ...table().map((r) => [r.nr, r.zeit, r.arabisch, r.deutsch, r.status].map(clean).join("\t"))];
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          copyButton.textContent = "Kopiert";
+        } catch {
+          copyButton.textContent = "Kopieren nicht möglich";
+        }
+        setTimeout(() => (copyButton.textContent = "Kopieren"), 1500);
+      }
+
+      function exportCsv() {
+        const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
+        const lines = [["Nr", "Zeit", "Arabisch", "Deutsch", "Status"].map(quote).join(";"),
+          ...table().map((r) => [r.nr, r.zeit, r.arabisch, r.deutsch, r.status].map(quote).join(";"))];
+        // The BOM makes Excel read the Arabic as UTF-8.
+        const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `khutba-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-")}.csv`;
+        link.click();
+        URL.revokeObjectURL(link.href);
+      }
+
+      function clearLog() {
+        rows.splice(0).forEach((row) => row.element.remove());
+        rowOf.clear();
+        emptyHint.hidden = false;
+        updateStats();
+      }
+
+      function setFont(size) {
+        const value = Math.min(2, Math.max(0.85, size));
+        document.documentElement.style.setProperty("--fs", `${value}rem`);
+        localStorage.setItem("fontSize", value);
+        return value;
+      }
+
+      let fontSize = setFont(Number(localStorage.getItem("fontSize")) || 1.15);
+
+      log.addEventListener("scroll", () => {
+        follow = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+        if (follow) jumpButton.hidden = true;
+      });
+      jumpButton.addEventListener("click", () => {
+        follow = true;
+        jumpButton.hidden = true;
+        log.scrollTop = log.scrollHeight;
+      });
+      $("#only-flags").addEventListener("change", (event) => log.classList.toggle("only-flags", event.target.checked));
+      $("#font-up").addEventListener("click", () => (fontSize = setFont(fontSize + 0.1)));
+      $("#font-down").addEventListener("click", () => (fontSize = setFont(fontSize - 0.1)));
+      copyButton.addEventListener("click", copyTable);
+      $("#export").addEventListener("click", exportCsv);
+      $("#clear").addEventListener("click", clearLog);
       startButton.addEventListener("click", start);
-      stopButton.addEventListener("click", () => teardown("Stopped"));
+      stopButton.addEventListener("click", () => teardown("Gestoppt"));
       micSelect.addEventListener("change", changeMicrophone);
-      copyButton.addEventListener("click", copyTranscript);
-      clearButton.addEventListener("click", clearTranscript);
       window.addEventListener("pagehide", () => room?.disconnect());
+      // Re-checks rows that are still waiting, so a missing translation shows up.
+      setInterval(() => {
+        rows.filter((row) => !row.deFinal).forEach(render);
+        updateStats();
+      }, 1000);
       refreshMicrophones().catch(() => {});
     </script>
   </body>

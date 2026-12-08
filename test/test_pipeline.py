@@ -368,9 +368,11 @@ def test_a_cut_sentence_is_translated_once_with_its_continuation(bot):
     texts = assemble(bot, pipeline, translator, [first, second], wait=0.5)
 
     assert texts == ["أيها الناس اتقوا الله و اعلموا أنكم ملاقوه"]
-    ids = {json.loads(p)["id"] for topic, p in room.local_participant.messages
-           if topic == bot.TRANSLATION_TOPIC}
-    assert ids == {"t0"}, "one translation line for the assembled sentence"
+    sent = [json.loads(p) for topic, p in room.local_participant.messages
+            if topic == bot.TRANSLATION_TOPIC]
+    assert {m["id"] for m in sent} == {"t0"}, "one translation line for the assembled sentence"
+    # The browser folds both caption lines into that row and knows it is complete.
+    assert sent[-1]["final"] is True and sent[-1]["parts"] == ["t0", "t1"]
 
 
 def test_a_fragment_without_continuation_is_still_translated(bot, monkeypatch):

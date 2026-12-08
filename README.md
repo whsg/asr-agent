@@ -8,9 +8,12 @@ LiveKit room:
   translator and Gradium **Phonon** German speech on the CPU. Started with
   [runpod-start.sh](./runpod-start.sh), see [RUNPOD_DEPLOYMENT.md](./RUNPOD_DEPLOYMENT.md).
 - **The browser client** ([frontend/index.html](./frontend/index.html), served
-  by [backend/main.py](./backend/main.py)) sends the microphone and shows the
-  Arabic transcript and the German translation; German speech is optional per
-  session.
+  by [backend/main.py](./backend/main.py)) sends the microphone and shows every
+  sentence side by side: the spoken Arabic and its German translation, with a
+  status per row (done and its latency, fragments merged, shortened by length
+  control, suspiciously short, no translation), running totals, a filter for
+  the flagged rows, and copy/CSV export for review. German speech is optional
+  per session.
 - **LiveKit Cloud** connects both.
 
 The Cohere and Phonon German repositories are gated: accept their terms on
@@ -161,8 +164,8 @@ python -m pip install -r requirements.txt
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000>, optionally enable German speech, and press
-**Start microphone**.
+Open <http://127.0.0.1:8000>, optionally tick **Deutsche Sprachausgabe**, and
+press **Mikrofon starten**.
 
 ## Tests
 

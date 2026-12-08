@@ -1711,6 +1711,7 @@ def merge_turns(first: "Turn", second: "Turn") -> "Turn":
         asr_ms=first.asr_ms + second.asr_ms,
         forced_cut=second.forced_cut,
         fragments=first.fragments + second.fragments,
+        part_ids=[*first.part_ids, *second.part_ids],
     )
 
 
@@ -1778,6 +1779,13 @@ class Turn:
     # exact text it was sent, which is what the translation context must repeat.
     length_limit: int | None = None
     prompt_text: str = ""
+    # Ids of every segment merged into this turn, in order; the browser folds
+    # their caption lines into the one translated row.
+    part_ids: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.part_ids:
+            self.part_ids = [self.utterance_id]
 
 
 @dataclass
@@ -2074,7 +2082,7 @@ class Pipeline:
                         last_published = now
                         partial = self._spawn(self._send(
                             turn.identity, "translation", turn.utterance_id,
-                            turn.translation.strip(), TRANSLATION_TOPIC,
+                            turn.translation.strip(), TRANSLATION_TOPIC, parts=turn.part_ids,
                         ))
                     if turn.wants_audio and STREAM_TTS:
                         while True:
@@ -2096,7 +2104,8 @@ class Pipeline:
             # could overwrite the complete translation in the browser.
             await asyncio.gather(partial, return_exceptions=True)
         await self._send(
-            turn.identity, "translation", turn.utterance_id, turn.translation, TRANSLATION_TOPIC
+            turn.identity, "translation", turn.utterance_id, turn.translation, TRANSLATION_TOPIC,
+            parts=turn.part_ids, final=True, limit=turn.length_limit,
         )
         if turn.translation and TRANSLATION_CONTEXT_TURNS:
             # The text exactly as sent, word limit included: the context must
@@ -2343,10 +2352,12 @@ class Pipeline:
 
     # -- LiveKit plumbing ---------------------------------------------------
 
-    async def _send(self, identity: str, kind: str, utterance_id: str, text: str, topic: str) -> None:
+    async def _send(self, identity: str, kind: str, utterance_id: str, text: str, topic: str,
+                    **extra) -> None:
         try:
             await self.room.local_participant.publish_data(
-                json.dumps({"type": kind, "id": utterance_id, "text": text}, ensure_ascii=False),
+                json.dumps({"type": kind, "id": utterance_id, "text": text, **extra},
+                           ensure_ascii=False),
                 reliable=True,
                 destination_identities=[identity],
                 topic=topic,

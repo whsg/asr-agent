@@ -58,8 +58,8 @@ READY: Bot is in room 'arabic-asr-live' ...
 ```
 
 Open the Pod's HTTP proxy URL (or run the web client locally, see the
-[README](./README.md)), enable German speech if desired and press
-**Start microphone**. Bot and browser must use the same LiveKit project and
+[README](./README.md)), tick **Deutsche Sprachausgabe** if desired and press
+**Mikrofon starten**. Bot and browser must use the same LiveKit project and
 room. `/api/health` checks the web backend.
 
 With `LOG_LEVEL=DEBUG` every translation logs llama.cpp's prompt and decode
