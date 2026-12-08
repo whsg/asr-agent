@@ -57,3 +57,10 @@ def test_empty_translation_prevents_readiness(bot, monkeypatch):
         translate=lambda text: " ", quantized=False))
     with pytest.raises(RuntimeError, match="empty translation"):
         bot.prepare_models()
+
+
+def test_a_pasted_hf_token_reaches_every_library_without_whitespace(bot, monkeypatch):
+    """Phonon reads HF_TOKEN itself; a trailing newline made its download fail."""
+    monkeypatch.setenv("HF_TOKEN", "  hf_example\n")
+    assert bot._clean_hf_token() == "hf_example"
+    assert bot.os.environ["HF_TOKEN"] == "hf_example"

@@ -108,7 +108,22 @@ SETTINGS_TOPIC = "asr-settings"
 TRANSLATION_TOPIC = "asr-translation"
 TRANSCRIPT_TOPIC = "cohere-transcript"
 
-HF_TOKEN = os.getenv("HF_TOKEN", "").strip() or None
+def _clean_hf_token() -> str | None:
+    """HF_TOKEN without surrounding whitespace, written back to the environment.
+
+    Phonon reads the variable itself and sends it verbatim, so a stray space or
+    newline from a pasted Pod variable fails its download with "Authentication
+    required" while the models that get the token passed explicitly still load.
+    """
+    token = os.getenv("HF_TOKEN", "").strip()
+    if token:
+        os.environ["HF_TOKEN"] = token
+    else:
+        os.environ.pop("HF_TOKEN", None)
+    return token or None
+
+
+HF_TOKEN = _clean_hf_token()
 ASR_DEVICE = os.getenv("ASR_DEVICE", "auto").strip().lower()
 TRANSLATION_DEVICE = os.getenv("TRANSLATION_DEVICE", "auto").strip().lower()
 TTS_DEVICE = os.getenv("TTS_DEVICE", "").strip().lower()
