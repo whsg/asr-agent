@@ -980,3 +980,140 @@ def test_the_backlog_shrinks_while_a_chunk_is_playing(bot):
 
     assert seen[25] == pytest.approx(0.5, abs=0.03), "half played, half still owed"
     assert pipeline._playout_backlog == pytest.approx(0.0, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Streaming ASR
+# ---------------------------------------------------------------------------
+
+
+def test_a_word_is_fixed_once_two_passes_agree(bot):
+    state = bot.StreamingTranscript()
+    state.update(["إن", "الله"], 1.0)
+    assert state.committed == []
+    state.update(["إن", "الله", "يأمر"], 2.0)
+    assert state.committed == ["إن", "الله"]
+
+
+def test_a_pass_that_splits_a_fixed_word_differently_repeats_and_skips_nothing(bot):
+    state = bot.StreamingTranscript()
+    state.update(["إن", "الله", "يأمر", "بالعدل"], 0.0)
+    state.update(["إن", "الله", "يأمر", "بالعدل", "و"], 0.0)
+    assert state.committed == ["إن", "الله", "يأمر", "بالعدل"]
+    # The fixed part comes back one word longer; the new words still line up.
+    state.update(["إن", "ال", "له", "يأمر", "بالعدل", "والإحسان"], 0.0)
+    state.update(["إن", "ال", "له", "يأمر", "بالعدل", "والإحسان", "وإيتاء"], 0.0)
+    assert state.committed == ["إن", "الله", "يأمر", "بالعدل", "والإحسان"]
+
+
+def test_a_final_mark_where_the_clip_ended_does_not_split_the_sentence(bot):
+    """Cohere puts a period wherever the audio ends; the next pass hears on."""
+    state = bot.StreamingTranscript()
+    for words in (["إن", "الله", "يأمر", "بالعدل."],
+                  ["إن", "الله", "يأمر", "بالعدل", "والإحسان"],
+                  ["إن", "الله", "يأمر", "بالعدل", "والإحسان", "وإيتاء"]):
+        state.update(words, 0.0)
+    assert state.sentences() == []
+    assert state.committed[-2:] == ["بالعدل", "والإحسان"]
+
+
+def test_a_sentence_is_released_once_the_words_after_its_mark_are_fixed(bot):
+    state = bot.StreamingTranscript()
+    for words in (["الحمد", "لله", "رب", "العالمين."],
+                  ["الحمد", "لله", "رب", "العالمين.", "أما"],
+                  ["الحمد", "لله", "رب", "العالمين.", "أما", "بعد"]):
+        state.update(words, 0.0)
+    assert state.sentences() == ["الحمد لله رب العالمين."]
+    assert state.rest() == "أما"
+
+
+def test_audio_behind_a_translated_sentence_is_dropped(bot):
+    state = bot.StreamingTranscript()
+    first, second = np.zeros(16_000, dtype=np.float32), np.ones(8_000, dtype=np.float32)
+    state.add_segment(first)
+    state.cuts[0] = ["الحمد", "لله", "رب", "العالمين."]
+    state.add_segment(second)
+    for words in (["الحمد", "لله", "رب", "العالمين.", "أما"],
+                  ["الحمد", "لله", "رب", "العالمين.", "أما", "بعد"]):
+        state.update(words, 0.0)
+    state.sentences()
+    state.trim()
+    assert len(state.segments) == 1 and state.segments[0] is second
+    assert state.committed == ["أما"] and state.emitted == 0
+
+
+class StreamSpeaker:
+    """The parts of SpeakerStream the streaming stage uses, without a VAD thread."""
+
+    def __init__(self) -> None:
+        self.identity = "speaker"
+        self.speaking = False
+        self.pending_chunks = 0
+        self.ids = iter(f"s{index}" for index in range(100))
+        self.utterance_id = next(self.ids)
+
+    def snapshot(self):
+        return None
+
+    def next_utterance(self) -> None:
+        self.utterance_id = next(self.ids)
+
+
+class TranscriptByLength(FakeAsr):
+    """Answers with the transcript scripted for the audio heard so far."""
+
+    def __init__(self, texts: dict[int, str]) -> None:
+        super().__init__(seconds=0.01)
+        self.texts = texts
+
+    def transcribe(self, audio):
+        super().transcribe(audio)
+        return self.texts[audio.size]
+
+
+def stream(bot, monkeypatch, texts, segments, gap=0.05, wait=0.8):
+    monkeypatch.setattr(bot, "STREAMING_ASR", True)
+    monkeypatch.setattr(bot, "STREAM_PAUSE_SECONDS", 0.0)
+    monkeypatch.setattr(bot, "STREAM_END_SILENCE_SECONDS", 0.3)
+    monkeypatch.setattr(bot, "STREAM_HOLD_SECONDS", 0.5)
+    translator = RecordingTranslator()
+    pipeline, room, _ = make_pipeline(bot, asr=TranscriptByLength(texts), translator=translator)
+    pipeline.audio_enabled["speaker"] = False
+    speaker = StreamSpeaker()
+
+    async def scenario():
+        workers = pipeline.workers()
+        try:
+            for samples in segments:
+                pipeline.on_utterance(speaker, np.zeros(samples, dtype=np.float32), time.monotonic())
+                await asyncio.sleep(gap)
+            await asyncio.sleep(wait)
+        finally:
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+
+    asyncio.run(scenario())
+    return translator.texts, room
+
+
+def test_a_pause_mid_sentence_no_longer_cuts_it(bot, monkeypatch):
+    """The segment-by-segment path translated "إن الله يأمر بالعدل." on its own."""
+    texts, _ = stream(bot, monkeypatch, {
+        16_000: "إن الله يأمر بالعدل.",
+        32_000: "إن الله يأمر بالعدل والإحسان وإيتاء ذي القربى.",
+    }, segments=[16_000, 16_000])
+    assert texts == ["إن الله يأمر بالعدل والإحسان وإيتاء ذي القربى."]
+
+
+def test_two_sentences_without_a_pause_are_translated_separately(bot, monkeypatch):
+    texts, room = stream(bot, monkeypatch, {
+        16_000: "الحمد لله رب العالمين. أما بعد فاتقوا الله.",
+    }, segments=[16_000])
+    assert texts == ["الحمد لله رب العالمين.", "أما بعد فاتقوا الله."]
+    finals = [json.loads(p) for topic, p in room.local_participant.messages
+              if topic == bot.TRANSCRIPT_TOPIC and json.loads(p)["type"] == "final"]
+    translated = {json.loads(p)["id"] for topic, p in room.local_participant.messages
+                  if topic == bot.TRANSLATION_TOPIC}
+    assert [m["text"] for m in finals] == texts
+    assert translated == {m["id"] for m in finals}, "each sentence keeps its own row"

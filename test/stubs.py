@@ -33,6 +33,9 @@ TEST_ENV = {
     "GPU_CONCURRENCY": "2",
     "TRANSLATION_CONTEXT_TURNS": "4",
     "MAX_AUDIO_BACKLOG_SECONDS": "10",
+    # Most pipeline tests drive the segment-by-segment path; the streaming
+    # tests switch it on themselves.
+    "STREAMING_ASR": "0",
 }
 
 

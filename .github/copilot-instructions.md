@@ -14,19 +14,22 @@ room. Latency and translation fidelity are the two things that matter.
   - config (env parsing): `_env_*` helpers, then `# --- ASR`, `# --- Translation`
     (model, engine, llama.cpp, system prompt, context, thinking, seeds,
     glossary), `# --- TTS`, `# --- Audio output`, `# --- Scheduling`,
-    `# --- Segmentation`, `# --- Sentence assembly`
+    `# --- Segmentation`, `# --- Sentence assembly`, `# --- Streaming ASR`
   - `Segmenter`, `SpeakerStream` (VAD per speaker), `GpuScheduler`
   - model helpers: `pick_device_dtype`, `translation_dtype`, `stage_schedulers`
-  - `AsrEngine`
+  - `AsrEngine`, `clean_transcript`
   - translation: `load_chat_template`, `uses_thinking`, `chat_inputs`
     (builds the prompt), `translation_budget`, `ThinkingFilter`,
     `stream_translation`, `Translator` (transformers engine), `LlamaServer`
     (child process), `LlamaCppTranslator` (production engine, `/completion`)
   - TTS chunking: `split_speakable`, `final_chunks`; `PhononSynthesizer`,
     `SpeechSynthesizer`, `time_stretch`
-  - sentence assembly: `incomplete_reason`, `merge_turns`
-  - pipeline: `Turn`, `TranslationContext`, `Pipeline` (`_translate`,
-    `run_tts`, playout)
+  - sentence assembly (`STREAMING_ASR=0`): `incomplete_reason`, `merge_turns`
+  - streaming ASR (default): `StreamingTranscript` (LocalAgreement: words
+    fixed when two passes agree, sentences, buffer trim)
+  - length control: `length_limit`, `with_length_limit`
+  - pipeline: `Turn`, `TranslationContext`, `Pipeline` (`_stream_pass`,
+    `_stream_flush`, `_translate`, `run_tts`, playout)
   - startup: `prepare_models`, `run_room`, `main`
 - Other files: `backend/main.py` (FastAPI, issues LiveKit tokens, serves the
   client), `frontend/index.html` (browser client), `runpod-start.sh` (Pod setup

@@ -400,6 +400,7 @@ INTERIM_CAPTIONS = _env_flag("INTERIM_CAPTIONS", True)
 
 PRIO_SPEECH = 0  # TTS: closest to the listener's ear, an underrun is audible
 PRIO_TURN = 1  # final ASR and translation
+PRIO_STREAM = 2  # streaming re-transcription while someone is still speaking
 PRIO_INTERIM = 8  # best-effort live captions
 PRIO_CRITICAL_MAX = PRIO_TURN
 
@@ -448,6 +449,30 @@ MAX_SENTENCE_SECONDS = _env_positive_float("MAX_SENTENCE_SECONDS", 30.0)
 # translate on their own and wait for more.
 TRANSLATION_MIN_WORDS = _env_int("TRANSLATION_MIN_WORDS", 3)
 
+# --- Streaming ASR -----------------------------------------------------------
+# How simultaneous interpreting systems run an offline ASR model live
+# (whisper-streaming's LocalAgreement policy): the speaker's audio is
+# re-transcribed while it grows, a word is fixed once two consecutive passes
+# agree on it, and a sentence goes to the translator as soon as its final mark
+# is fixed, i.e. confirmed by the words heard after it. VAD pauses no longer end
+# a sentence; they only mark where the audio buffer may later be trimmed. Off:
+# the segment-by-segment path with sentence assembly above.
+STREAMING_ASR = _env_flag("STREAMING_ASR", True)
+# New speech between two passes while someone speaks.
+ASR_STEP_SECONDS = _env_positive_float("ASR_STEP_SECONDS", 1.0)
+ASR_STEP_CHUNKS = max(1, round(ASR_STEP_SECONDS / CHUNK_SECONDS))
+# A VAD pause this long closes a segment: one more pass and a trim point.
+STREAM_PAUSE_SECONDS = _env_positive_float("STREAM_PAUSE_SECONDS", 0.4)
+STREAM_PAUSE_CHUNKS = max(1, round(STREAM_PAUSE_SECONDS / CHUNK_SECONDS))
+# Silence after which a sentence ending right at the pause is final: the words
+# that would otherwise confirm its final mark may never come.
+STREAM_END_SILENCE_SECONDS = _env_positive_float("STREAM_END_SILENCE_SECONDS", 1.0)
+# Silence after which text without a final mark is translated anyway.
+STREAM_HOLD_SECONDS = _env_positive_float("STREAM_HOLD_SECONDS", 2.5)
+# Longest audio re-transcribed per pass. Beyond it everything heard so far is
+# translated and the buffer starts over, which keeps every pass fast.
+MAX_STREAM_BUFFER_SECONDS = _env_positive_float("MAX_STREAM_BUFFER_SECONDS", 20.0)
+
 _utterance_counter = itertools.count()
 _boot_id = secrets.token_hex(3)
 
@@ -469,8 +494,11 @@ class Segmenter:
     speaker owns one instance plus one thread.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, pause_chunks: int | None = None) -> None:
         self.vad = load_silero_vad()
+        # Streaming ASR: every pause of this length closes a segment, because a
+        # segment is only a trim point there and never ends a sentence.
+        self.pause_chunks = pause_chunks
         self.pending = np.empty(0, dtype=np.float32)
         self.pre_roll: collections.deque[np.ndarray] = collections.deque(maxlen=PRE_ROLL_CHUNKS)
         self.chunks: list[np.ndarray] = []
@@ -508,6 +536,8 @@ class Segmenter:
         keeps latency low. A short segment needs a much longer pause, because a
         mid-sentence breath must not be mistaken for the end of a sentence.
         """
+        if self.pause_chunks is not None:
+            return self.pause_chunks
         if self.speech_chunks * CHUNK_SECONDS >= MIN_SENTENCE_SECONDS:
             return END_SILENCE_CHUNKS
         return max(END_SILENCE_CHUNKS, SHORT_SEGMENT_SILENCE_CHUNKS)
@@ -584,11 +614,13 @@ class SpeakerStream:
 
     _STOP = object()
 
-    def __init__(self, identity: str, loop: asyncio.AbstractEventLoop, on_utterance) -> None:
+    def __init__(self, identity: str, loop: asyncio.AbstractEventLoop, on_utterance,
+                 pause_chunks: int | None = None) -> None:
         self.identity = identity
         self.utterance_id = new_utterance_id()
         self._loop = loop
         self._on_utterance = on_utterance
+        self._pause_chunks = pause_chunks
         self._inbox: queue.SimpleQueue = queue.SimpleQueue()
         self._lock = threading.Lock()
         self._segmenter: Segmenter | None = None
@@ -616,7 +648,7 @@ class SpeakerStream:
         self.utterance_id = new_utterance_id()
 
     def _run(self) -> None:
-        segmenter = Segmenter()
+        segmenter = Segmenter(self._pause_chunks)
         with self._lock:
             self._segmenter = segmenter
         try:
@@ -1716,6 +1748,143 @@ def merge_turns(first: "Turn", second: "Turn") -> "Turn":
 
 
 # ---------------------------------------------------------------------------
+# Streaming ASR
+# ---------------------------------------------------------------------------
+
+
+def ends_sentence(word: str) -> bool:
+    return word.rstrip("\"'«»“”)]").endswith(_SENTENCE_END)
+
+
+class StreamingTranscript:
+    """One speaker's growing transcript, fixed word by word (LocalAgreement-2).
+
+    The audio since the last trim is kept as the VAD segments it arrived in and
+    re-transcribed as a whole on every pass. A word is fixed (committed) once
+    two consecutive passes agree on it. A sentence-final mark is therefore only
+    fixed when the next pass, which has heard what follows, keeps it, so the
+    mark Cohere tends to put wherever an audio clip happens to end never splits
+    a sentence. Cohere has no word timestamps; instead, the transcript of the
+    buffer at the end of each segment is kept, and once those words are fixed
+    and translated the segments behind them are dropped.
+    """
+
+    def __init__(self) -> None:
+        self.segments: list[np.ndarray] = []
+        # Words of the whole buffer as transcribed when segment i ended (None
+        # until that pass has run).
+        self.cuts: list[list[str] | None] = []
+        self.committed: list[str] = []
+        # The last pass's words after the fixed ones, not yet confirmed.
+        self.tentative: list[str] = []
+        self.tentative_at = 0.0
+        # When the newest fixed words were first heard, and the last pass's time.
+        self.fixed_at = 0.0
+        self.asr_ms = 0.0
+        self.emitted = 0
+        # True while the browser shows text of a row that no sentence closed yet.
+        self.shown = False
+
+    @property
+    def buffer_seconds(self) -> float:
+        return sum(segment.size for segment in self.segments) / SAMPLE_RATE
+
+    def audio(self, live: np.ndarray | None = None) -> np.ndarray:
+        parts = [*self.segments, *([live] if live is not None and live.size else [])]
+        return np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
+
+    def add_segment(self, audio: np.ndarray) -> None:
+        self.segments.append(audio)
+        self.cuts.append(None)
+
+    def _after_committed(self, words: list[str]) -> int:
+        """Where the fixed text ends in a new pass's words.
+
+        Without timestamps the position is found by the last fixed words: a pass
+        may split or join a word differently inside the fixed part, and a plain
+        offset would then repeat or skip words.
+        """
+        fixed = len(self.committed)
+        if not fixed:
+            return 0
+        # The longest run of trailing fixed words found near the expected place;
+        # shorter runs still align when the split word is among the last ones.
+        for span in range(min(3, fixed), 0, -1):
+            tail = [_normalize_arabic(word) for word in self.committed[-span:]]
+            ends = [end for end in range(max(span, fixed - 3), min(len(words), fixed + 3) + 1)
+                    if [_normalize_arabic(word) for word in words[end - span:end]] == tail]
+            if ends:
+                return min(ends, key=lambda end: abs(end - fixed))
+        return fixed
+
+    def update(self, words: list[str], at: float) -> None:
+        """Fixes the words on which this pass agrees with the previous one."""
+        new = words[self._after_committed(words):]
+        agree = 0
+        while agree < min(len(new), len(self.tentative)) and new[agree] == self.tentative[agree]:
+            agree += 1
+        if agree:
+            self.committed.extend(new[:agree])
+            self.fixed_at = self.tentative_at
+        self.tentative, self.tentative_at = new[agree:], at
+
+    def finalize(self) -> None:
+        """No more audio follows: the last pass is the final word on it."""
+        if self.tentative:
+            self.committed.extend(self.tentative)
+            self.fixed_at = self.tentative_at
+            self.tentative = []
+
+    def sentences(self) -> list[str]:
+        """Sentences whose final mark is fixed and followed by a fixed word."""
+        found = []
+        start = self.emitted
+        for index in range(self.emitted, len(self.committed) - 1):
+            if ends_sentence(self.committed[index]):
+                found.append(" ".join(self.committed[start:index + 1]))
+                start = index + 1
+        self.emitted = start
+        return found
+
+    def rest(self) -> str:
+        """Fixed text that no sentence has taken yet."""
+        return " ".join(self.committed[self.emitted:])
+
+    def take_rest(self) -> str:
+        text = self.rest()
+        self.emitted = len(self.committed)
+        return text
+
+    def pending(self) -> str:
+        """What the browser shows for the unfinished row: fixed and tentative words."""
+        return " ".join([*self.committed[self.emitted:], *self.tentative])
+
+    def seconds_for(self, text: str) -> float:
+        """Rough speech duration of `text`, as its share of the buffer's words."""
+        heard = len(self.committed) + len(self.tentative)
+        return self.buffer_seconds * len(text.split()) / max(1, heard)
+
+    def trim(self) -> None:
+        """Drops the leading segments whose words are fixed and already translated."""
+        fixed = [_normalize_arabic(word) for word in self.committed[:self.emitted]]
+        for index in range(len(self.cuts) - 1, -1, -1):
+            cut = self.cuts[index]
+            if cut is None or not cut or len(cut) > self.emitted:
+                continue
+            if [_normalize_arabic(word) for word in cut] != fixed[:len(cut)]:
+                continue
+            drop = len(cut)
+            self.segments = self.segments[index + 1:]
+            self.cuts = [later[drop:] if later is not None else None for later in self.cuts[index + 1:]]
+            self.committed = self.committed[drop:]
+            self.emitted -= drop
+            return
+
+    def reset(self) -> None:
+        self.__init__()
+
+
+# ---------------------------------------------------------------------------
 # Length control
 # ---------------------------------------------------------------------------
 
@@ -1782,10 +1951,16 @@ class Turn:
     # Ids of every segment merged into this turn, in order; the browser folds
     # their caption lines into the one translated row.
     part_ids: list[str] = field(default_factory=list)
+    # Speech duration of a streaming sentence, which has no audio of its own.
+    speech_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.part_ids:
             self.part_ids = [self.utterance_id]
+
+    @property
+    def seconds(self) -> float:
+        return self.audio.size / SAMPLE_RATE if self.audio is not None else self.speech_seconds
 
 
 @dataclass
@@ -1866,6 +2041,16 @@ class Pipeline:
         self._held: dict[str, Turn] = {}
         self._hold_timers: dict[str, asyncio.TimerHandle] = {}
         self._asr_pending: collections.Counter[str] = collections.Counter()
+        # Streaming ASR, per speaker: the growing transcript, a lock that
+        # serialises its passes, the silence timers and how much of the
+        # current segment the last pass already heard (VAD chunks).
+        self._streams: dict[str, StreamingTranscript] = {}
+        self._stream_locks: dict[str, asyncio.Lock] = {}
+        self._stream_timers: dict[str, list[asyncio.TimerHandle]] = {}
+        self._stream_heard: dict[str, int] = {}
+        # Counts each speaker's segments, so a silence check whose timer fired
+        # just before the speaker went on can tell it is stale.
+        self._stream_epoch: collections.Counter[str] = collections.Counter()
         self._playout_backlog = 0.0
         self._backlog_warned = 0.0
         self._playing_turn: str | None = None
@@ -1887,11 +2072,150 @@ class Pipeline:
 
     def on_utterance(self, speaker: SpeakerStream, audio: np.ndarray | None, captured_at: float,
                      forced_cut: bool = False) -> None:
+        if STREAMING_ASR:
+            self._on_stream_segment(speaker, audio, captured_at)
+            return
         turn = Turn(speaker.identity, speaker.utterance_id, audio, captured_at, forced_cut=forced_cut)
         speaker.next_utterance()
         self._interim_sizes.pop(speaker.identity, None)
         self._asr_pending[speaker.identity] += 1
         self.asr_queue.put_nowait(turn)
+
+    # -- stage 1s: streaming ASR -----------------------------------------------
+
+    def _stream_lock(self, identity: str) -> asyncio.Lock:
+        return self._stream_locks.setdefault(identity, asyncio.Lock())
+
+    def _on_stream_segment(self, speaker: SpeakerStream, audio: np.ndarray | None,
+                           captured_at: float) -> None:
+        """A VAD pause: the segment joins the speaker's buffer and one more pass runs."""
+        identity = speaker.identity
+        self._cancel_stream_timers(identity)
+        self._stream_epoch[identity] += 1
+        self._stream_heard[identity] = 0
+        state = self._streams.setdefault(identity, StreamingTranscript())
+        if audio is not None:
+            state.add_segment(audio)
+        if state.segments:
+            self._spawn(self._stream_pass(speaker, captured_at, pause=True))
+
+    async def run_stream(self) -> None:
+        """Re-transcribes each speaker's buffer every ASR_STEP_SECONDS of new speech."""
+        if not STREAMING_ASR:
+            return
+        while True:
+            await asyncio.sleep(0.1)
+            for speaker in list(self.speakers.values()):
+                identity = speaker.identity
+                if not speaker.speaking or self._stream_lock(identity).locked():
+                    continue
+                if speaker.pending_chunks - self._stream_heard.get(identity, 0) < ASR_STEP_CHUNKS:
+                    continue
+                self._stream_heard[identity] = speaker.pending_chunks
+                self._spawn(self._stream_pass(speaker, time.monotonic(), pause=False))
+
+    async def _stream_pass(self, speaker: SpeakerStream, captured_at: float, pause: bool) -> None:
+        identity = speaker.identity
+        async with self._stream_lock(identity):
+            state = self._streams.setdefault(identity, StreamingTranscript())
+            # At a pause the finished segments are the whole buffer; while
+            # speaking, the segment still being recorded is heard too.
+            live = None if pause else speaker.snapshot()
+            audio = state.audio(live)
+            if audio.size < MIN_SPEECH_CHUNKS * VAD_CHUNK:
+                if pause:
+                    self._arm_stream_timers(speaker, captured_at)
+                return
+            segments = len(state.segments)
+            started = time.monotonic()
+            try:
+                text = await self.gpu.run(PRIO_TURN if pause else PRIO_STREAM, self.asr.transcribe, audio)
+            except Exception:
+                logger.exception("Streaming transcription failed")
+                return
+            state.asr_ms = (time.monotonic() - started) * 1000
+            words = clean_transcript(text or "").split()
+            if pause and segments:
+                state.cuts[segments - 1] = words
+            state.update(words, captured_at)
+            logger.debug("Stream %s: %.1fs heard, %d fixed / %d words%s", identity,
+                         audio.size / SAMPLE_RATE, len(state.committed), len(words),
+                         " (pause)" if pause else "")
+            await self._stream_publish(speaker, state)
+            if pause and state.buffer_seconds > MAX_STREAM_BUFFER_SECONDS:
+                logger.info("%s spoke %.0fs without a fixed sentence end that could be trimmed; "
+                            "translating it as heard (MAX_STREAM_BUFFER_SECONDS)",
+                            identity, state.buffer_seconds)
+                state.finalize()
+                await self._stream_flush(speaker, state, force=True)
+            if pause:
+                self._arm_stream_timers(speaker, captured_at)
+
+    async def _stream_publish(self, speaker: SpeakerStream, state: StreamingTranscript) -> None:
+        """Translates every sentence that is now fixed and captions the rest."""
+        for sentence in state.sentences():
+            await self._stream_emit(speaker, state, sentence)
+        pending = state.pending()
+        if pending:
+            state.shown = True
+            await self._send(speaker.identity, "interim", speaker.utterance_id, pending, TRANSCRIPT_TOPIC)
+        state.trim()
+
+    async def _stream_emit(self, speaker: SpeakerStream, state: StreamingTranscript,
+                           sentence: str) -> None:
+        turn = Turn(speaker.identity, speaker.utterance_id, None, state.fixed_at,
+                    source_text=sentence, asr_ms=state.asr_ms,
+                    speech_seconds=state.seconds_for(sentence))
+        speaker.next_utterance()
+        state.shown = False
+        await self._send(turn.identity, "final", turn.utterance_id, sentence, TRANSCRIPT_TOPIC)
+        self._queue_translation(turn)
+
+    def _arm_stream_timers(self, speaker: SpeakerStream, captured_at: float) -> None:
+        """Checks back once the silence that began at this pause has lasted long enough."""
+        loop = asyncio.get_running_loop()
+        self._cancel_stream_timers(speaker.identity)
+        epoch = self._stream_epoch[speaker.identity]
+        silent_for = time.monotonic() - captured_at + STREAM_PAUSE_SECONDS
+        end = max(0.0, STREAM_END_SILENCE_SECONDS - silent_for)
+        hold = max(end, STREAM_HOLD_SECONDS - silent_for)
+        self._stream_timers[speaker.identity] = [
+            loop.call_later(end, lambda: self._spawn(self._stream_silence(speaker, epoch, hold=False))),
+            loop.call_later(hold, lambda: self._spawn(self._stream_silence(speaker, epoch, hold=True))),
+        ]
+
+    def _cancel_stream_timers(self, identity: str) -> None:
+        for timer in self._stream_timers.pop(identity, []):
+            timer.cancel()
+
+    async def _stream_silence(self, speaker: SpeakerStream, epoch: int, hold: bool) -> None:
+        """The speaker stayed silent: nothing follows that could still change the text."""
+        async with self._stream_lock(speaker.identity):
+            state = self._streams.get(speaker.identity)
+            if speaker.speaking or state is None or epoch != self._stream_epoch[speaker.identity]:
+                return
+            state.finalize()
+            await self._stream_flush(speaker, state, force=hold)
+
+    async def _stream_flush(self, speaker: SpeakerStream, state: StreamingTranscript,
+                            force: bool) -> None:
+        """Translates the fixed text after a silence.
+
+        A rest ending on a final mark is a sentence after STREAM_END_SILENCE_SECONDS;
+        anything else waits for STREAM_HOLD_SECONDS, in case the speaker only paused.
+        """
+        for sentence in state.sentences():
+            await self._stream_emit(speaker, state, sentence)
+        rest = state.rest()
+        if rest and (force or (ends_sentence(rest.split()[-1]) and incomplete_reason(rest) is None)):
+            await self._stream_emit(speaker, state, state.take_rest())
+        if state.emitted < len(state.committed):
+            return
+        if state.shown:
+            # The row showed words that no sentence took (noise the final pass dropped).
+            await self._send(speaker.identity, "final", speaker.utterance_id, "", TRANSCRIPT_TOPIC)
+            speaker.next_utterance()
+        state.reset()
 
     # -- stage 1: ASR -------------------------------------------------------
 
@@ -1977,9 +2301,9 @@ class Pipeline:
 
         Re-transcribing a growing buffer is quadratic work, so this stage polls
         at a low rate and yields the GPU to anything on the ASR -> translation
-        -> TTS path.
+        -> TTS path. Streaming ASR captions as part of its own passes.
         """
-        if not INTERIM_CAPTIONS:
+        if not INTERIM_CAPTIONS or STREAMING_ASR:
             return
         while True:
             speaker = self._next_interim()
@@ -2140,10 +2464,10 @@ class Pipeline:
         return self._playout_backlog + self._pending_speech_words / self._words_per_second
 
     def _length_limit(self, turn: Turn) -> int | None:
-        if not LENGTH_CONTROL or not turn.wants_audio or turn.audio is None:
+        if not LENGTH_CONTROL or not turn.wants_audio or turn.seconds <= 0:
             return None
         return length_limit(
-            turn.audio.size / SAMPLE_RATE, self._lag_seconds(), len(turn.source_text.split()),
+            turn.seconds, self._lag_seconds(), len(turn.source_text.split()),
             self._words_per_second, self._words_per_source_word,
         )
 
@@ -2312,7 +2636,7 @@ class Pipeline:
     # -- reporting ----------------------------------------------------------
 
     def _log_turn(self, turn: Turn) -> None:
-        speech = (turn.audio.size / SAMPLE_RATE) if turn.audio is not None else 0.0
+        speech = turn.seconds
         parts = [
             f"turn {turn.utterance_id}",
             f"speech {speech:.1f}s",
@@ -2380,7 +2704,8 @@ class Pipeline:
 
     async def listen(self, track: rtc.Track, identity: str) -> None:
         loop = asyncio.get_running_loop()
-        speaker = SpeakerStream(identity, loop, self.on_utterance)
+        speaker = SpeakerStream(identity, loop, self.on_utterance,
+                                pause_chunks=STREAM_PAUSE_CHUNKS if STREAMING_ASR else None)
         self.speakers[track.sid] = speaker
         self._interim_sizes.pop(identity, None)
         stream = rtc.AudioStream(track, sample_rate=SAMPLE_RATE, num_channels=1)
@@ -2404,6 +2729,7 @@ class Pipeline:
     def workers(self) -> list:
         return [
             asyncio.create_task(self.run_asr(), name="asr"),
+            asyncio.create_task(self.run_stream(), name="stream"),
             asyncio.create_task(self.run_interim(), name="interim"),
             asyncio.create_task(self.run_translation(), name="translate"),
             asyncio.create_task(self.run_tts(), name="tts"),
@@ -2620,7 +2946,12 @@ async def main() -> None:
     logger.info("Translation profile: %d seed example(s), %d glossary term(s)",
                 len(SEED_CONTEXT), len(GLOSSARY))
     logger.info("Max utterance length: %.2f s", MAX_UTTERANCE_SECONDS)
-    logger.info("End-of-speech silence: %.2f s", END_SILENCE_SECONDS)
+    if STREAMING_ASR:
+        logger.info("Streaming ASR: a pass every %.1f s of speech, words fixed when two passes agree; "
+                    "sentence end after %.1f s of silence, unfinished text after %.1f s",
+                    ASR_STEP_SECONDS, STREAM_END_SILENCE_SECONDS, STREAM_HOLD_SECONDS)
+    else:
+        logger.info("End-of-speech silence: %.2f s", END_SILENCE_SECONDS)
     logger.info("Max generated tokens per pass: %d", MAX_GEN_TOKENS)
     if not HF_TOKEN:
         logger.warning("Cohere ASR is enabled but HF_TOKEN is missing - the repo is gated, so loading will fail.")

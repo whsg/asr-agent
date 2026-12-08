@@ -68,15 +68,29 @@ not match the tokenizer.
 
 ### Keeping sentences whole
 
-- **Adaptive end-of-speech.** A segment that already holds a full clause ends on
-  a 0.7 s pause (`END_SILENCE_SECONDS`); one with less than `MIN_SENTENCE_SECONDS` of speech
-  needs `SHORT_SEGMENT_SILENCE_SECONDS`, so a breath never ends a sentence.
-- **Sentence assembly.** A segment is held and merged with the speaker's next
-  one if it was split at `MAX_UTTERANCE_SECONDS`, ends on a comma, colon or
-  semicolon, ends on a word that needs a continuation (و، في، من، أن، الذي، يا
-  ...), or has fewer than `TRANSLATION_MIN_WORDS` words without a final mark.
-  A held fragment is translated as is after `SENTENCE_HOLD_SECONDS` of silence
-  or once `MAX_SENTENCE_SECONDS` of speech have been merged.
+- **Streaming ASR (default, `STREAMING_ASR=1`).** Cohere is run live the way
+  simultaneous interpreting systems run an offline ASR model (the
+  LocalAgreement policy of whisper-streaming): the speaker's audio is
+  re-transcribed every `ASR_STEP_SECONDS` while it grows, and a word is fixed
+  once two consecutive passes agree on it. A sentence goes to the translator as
+  soon as its final mark (`.` `؟` `!`) is fixed and followed by a fixed word, so
+  a pause mid-sentence never splits it and two sentences spoken without a pause
+  are still translated separately. A final mark at the very end is accepted
+  after `STREAM_END_SILENCE_SECONDS` of silence, text without one after
+  `STREAM_HOLD_SECONDS`. VAD pauses (`STREAM_PAUSE_SECONDS`) only mark where the
+  audio buffer is trimmed once its sentences are translated; beyond
+  `MAX_STREAM_BUFFER_SECONDS` everything heard is translated and the buffer
+  starts over.
+- **Segment-by-segment (`STREAMING_ASR=0`).** The earlier path: each VAD
+  segment is transcribed once. A segment that already holds a full clause ends
+  on a 0.7 s pause (`END_SILENCE_SECONDS`); one with less than
+  `MIN_SENTENCE_SECONDS` of speech needs `SHORT_SEGMENT_SILENCE_SECONDS`.
+  **Sentence assembly** holds a segment and merges it with the next one if it
+  was split at `MAX_UTTERANCE_SECONDS`, ends on a comma, colon or semicolon,
+  ends on a word that needs a continuation (و، في، من، أن، الذي، يا ...), or
+  has fewer than `TRANSLATION_MIN_WORDS` words without a final mark. A held
+  fragment is translated as is after `SENTENCE_HOLD_SECONDS` of silence or once
+  `MAX_SENTENCE_SECONDS` of speech have been merged.
 - **Growing TTS chunks.** The first chunk stays short for a fast start; later
   chunks grow up to `TTS_MAX_CHUNK_CHARS`.
 
@@ -141,7 +155,7 @@ set, for example locally. Anything set nowhere uses the default below;
 | `ASR_DEVICE` / `TRANSLATION_DEVICE` / `TTS_DEVICE` | `auto` / `auto` / `cpu` (Runpod: `cuda:0` / `cuda:0` / `cpu`) | `auto`, `cpu`, or `cuda:N` |
 | `PHONON_MODEL` / `PHONON_VOICE` / `PHONON_THREADS` | `hf://gradium/phonon-40m-de` / model default / `0` (Runpod: `2`) | Phonon checkpoint, [voice](https://huggingface.co/gradium/phonon-voices) and CPU threads |
 | `TORCH_CPU_THREADS` | `0` (Runpod: `1`) | CPU threads for PyTorch CPU ops such as the VAD |
-| `STREAM_TTS` / `INTERIM_CAPTIONS` | `1` / `1` | Speak each finished clause; live Arabic captions |
+| `STREAM_TTS` / `INTERIM_CAPTIONS` | `1` / `1` | Speak each finished clause; live Arabic captions (`STREAMING_ASR=0`; streaming captions every pass) |
 | `TTS_FIRST_CHUNK_CHARS` / `TTS_CHUNK_CHARS` / `TTS_MAX_CHUNK_CHARS` / `TTS_MIN_CHUNK_CHARS` | `40` / `110` / `240` / `25` | Length of the first and later spoken chunks, the forced cut, the minimum |
 | `GPU_CONCURRENCY` | `2` (Runpod: `1`) | Model calls per device |
 | `AUDIO_QUEUE_MS` | `800` | LiveKit buffer in front of the audio encoder |
@@ -149,8 +163,10 @@ set, for example locally. Anything set nowhere uses the default below;
 | `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.0` / `2` / `60` | Optional catch-up tempo; turn dropping as an emergency brake |
 | `OUTPUT_EXPANSION_WARNING` | `2.0` | Warn when a turn makes more German seconds than this per Arabic second |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request hits it |
-| `END_SILENCE_SECONDS` / `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `0.7` / `12.0` / `4.0` / `1.0` | Segmentation |
-| `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `1.2` / `30` / `3` | Sentence assembly |
+| `STREAMING_ASR` / `ASR_STEP_SECONDS` / `STREAM_PAUSE_SECONDS` | `1` / `1.0` / `0.4` | Streaming ASR on; a pass per second of new speech; VAD pause that marks a trim point |
+| `STREAM_END_SILENCE_SECONDS` / `STREAM_HOLD_SECONDS` / `MAX_STREAM_BUFFER_SECONDS` | `1.0` / `2.5` / `20` | Silence that confirms a sentence end at the pause / releases text without one; longest buffer per pass |
+| `END_SILENCE_SECONDS` / `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `0.7` / `12.0` / `4.0` / `1.0` | Segmentation (`MAX_UTTERANCE_SECONDS` applies to both paths, the rest to `STREAMING_ASR=0`) |
+| `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `1.2` / `30` / `3` | Sentence assembly (`STREAMING_ASR=0`) |
 
 ## Web client on your PC
 
