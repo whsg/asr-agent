@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = PROJECT_ROOT / ".env"
 if not ENV_FILE.exists():
     ENV_FILE = PROJECT_ROOT.parent / ".env"
-load_dotenv(ENV_FILE)
+load_dotenv(ENV_FILE, override=True)
 
 ROOM_NAME = os.getenv("LIVEKIT_ROOM", "arabic-asr-live")
 

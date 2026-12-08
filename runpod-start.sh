@@ -4,12 +4,6 @@ set -Eeuo pipefail
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_ROOT"
 
-# Optional quick-test credentials: uncomment and replace every placeholder.
-# Keep real values local to the Pod; do not commit them to the branch.
-export LIVEKIT_URL="wss://sts-spxqczbe.livekit.cloud"
-export LIVEKIT_API_KEY="APID2mWegf8UgVL"
-export LIVEKIT_API_SECRET="4u8tFhhSZeFO9nOXrtnAT3km3O0zfO265rWPZM6FIftB"
-
 if [[ -z "${LIVEKIT_URL:-}" || -z "${LIVEKIT_API_KEY:-}" || -z "${LIVEKIT_API_SECRET:-}" || -z "${HF_TOKEN:-}" ]] \
     && [[ ! -f "$PROJECT_ROOT/.env" ]]; then
     echo "Set the required credentials in the Pod environment or provide a .env file in the project root." >&2
@@ -54,20 +48,20 @@ export PATH="$VENV_DIR/bin:$PATH"
 
 if [[ -f "$PROJECT_ROOT/.env" ]]; then
     dotenv_exports="$("$VENV_PYTHON" - "$PROJECT_ROOT/.env" <<'PY'
-import os
 import re
 import shlex
 import sys
 from dotenv import dotenv_values
 
 for key, value in dotenv_values(sys.argv[1]).items():
-    if value is not None and key not in os.environ:
+    if value is not None:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise SystemExit(f"Invalid environment variable name in .env: {key}")
         print(f"export {key}={shlex.quote(value)}")
 PY
 )"
-    # Pod environment values take precedence; dotenv values are shell-quoted.
+    # .env is the single source of configuration: its values override the Pod
+    # environment. Values are shell-quoted.
     eval "$dotenv_exports"
 fi
 

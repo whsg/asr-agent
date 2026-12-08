@@ -46,7 +46,8 @@ from dotenv import load_dotenv
 from livekit import api, rtc
 from silero_vad import load_silero_vad
 
-load_dotenv(Path(__file__).resolve().parent / ".env")
+# .env is the single source of configuration: it overrides the process environment.
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",

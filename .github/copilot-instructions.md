@@ -43,10 +43,11 @@ room. Latency and translation fidelity are the two things that matter.
 ## Conventions
 
 - Configuration is env-only, parsed at the top of `bot.py` with `_env_int`,
-  `_env_flag`, `_env_positive_float`. `bot.py` defaults are the production
-  profile; `runpod-start.sh` only sets Pod-specific values. A new or changed
-  variable must also be documented in the README configuration table and in
-  `.env.example`.
+  `_env_flag`, `_env_positive_float`, and read from `.env`, which overrides the
+  process environment. `.env.example` lists every variable with the Pod's
+  values; `bot.py` defaults apply only to variables missing from `.env`. A new
+  or changed variable must be added to `.env.example` and the README
+  configuration table.
 - The translator prompt is always rendered by the official tokenizer of
   `TRANSLATION_MODEL` (`chat_inputs`) and sent to llama-server as token ids;
   llama.cpp never applies a template. Context is interleaved user/assistant
