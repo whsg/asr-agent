@@ -21,8 +21,8 @@ is too small fails at startup instead of running slowly.
    and [Gradium Phonon German](https://huggingface.co/gradium/phonon-40m-de)
    with the account that owns `HF_TOKEN`. Qwen3.8 is public.
 3. Set the configuration as Pod environment variables (Edit Pod ->
-   Environment variables). [.env.example](./.env.example) lists every
-   variable with the values the Pod runs. Set the credentials (`LIVEKIT_URL`,
+   Environment variables). The [README configuration table](./README.md#configuration)
+   lists every variable. Set the credentials (`LIVEKIT_URL`,
    `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `HF_TOKEN`) as Runpod secrets via
    the key icon, since plain Pod variables are not encrypted. Pod variables
    always take precedence over a `.env` file, so none is needed on the Pod.

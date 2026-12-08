@@ -19,8 +19,8 @@ Start: `bash runpod-start.sh` in `/workspace/asr-agent`. Flow:
    in parallel), loads Cohere ASR, Phonon, waits for llama-server, checks the
    GGUF vocabulary, warms up; `main` then logs `READY: Bot is in room ...`.
 
-Every setting is a Pod environment variable (complete list in
-`.env.example`); change it under Edit Pod, which restarts the Pod.
+Every setting is a Pod environment variable (complete list in the README
+configuration table); change it under Edit Pod, which restarts the Pod.
 
 | Symptom | Look at | Usual fix |
 |---|---|---|

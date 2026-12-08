@@ -36,7 +36,7 @@ Invariants that keep quality and latency:
   (`LlamaCppTranslator._check_vocabulary` enforces it).
 
 After a change: run `test/test_pipeline.py` and `test/test_translation.py`
-(see the `run-tests` skill), and update the README configuration table and
-`.env.example` for any new or changed variable. Real quality and latency can
+(see the `run-tests` skill), and update the README configuration table for
+any new or changed variable. Real quality and latency can
 only be judged on the Pod (`LOG_LEVEL=DEBUG` prints prompt/decode timings and
 the reasoning).

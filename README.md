@@ -103,35 +103,48 @@ turn a1b2-7 | asr 410ms | mt 820ms (first token 170ms) | tts 640ms in 3 chunk(s)
 
 ## Configuration
 
-Configuration comes from the environment; on the Pod, set every variable as a
-Pod environment variable. A `.env` in the repo root only fills in variables the
-environment does not set (locally, for example). [.env.example](./.env.example)
-lists every variable with the values the Pod runs. The defaults in `bot.py`
-apply to anything set nowhere.
+Configuration comes from the environment. On the Pod, set the variables as Pod
+environment variables (Edit Pod; credentials as Runpod secrets via the key
+icon). A `.env` in the repo root only fills in what the environment does not
+set, for example locally. Anything set nowhere uses the default below;
+"Runpod:" marks a different value that `runpod-start.sh` sets on the Pod.
 
 | Variable | Default | Description |
 |---|---|---|
-| `HF_TOKEN` | - | Hugging Face token for the gated Cohere and Phonon repos |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | - | LiveKit project (`wss://...`) and API credentials, required |
+| `LIVEKIT_ROOM` | `arabic-asr-live` | Room name (must match the web server) |
+| `HF_TOKEN` | - | Hugging Face token for the gated Cohere and Phonon repos, required |
+| `BACKEND_HOST` / `BACKEND_PORT` | Runpod: `0.0.0.0` / `8000` | FastAPI web server address |
+| `LOG_LEVEL` | `INFO` | `DEBUG` adds per-stage timings and llama.cpp prompt/decode stats |
+| `HF_HOME` / `HF_HUB_CACHE` / `TORCH_EXTENSIONS_DIR` | Runpod: `/workspace/.cache/huggingface` / `$HF_HOME/hub` / `/workspace/.cache/torch_extensions` | Model and build caches on the persistent volume |
 | `COHERE_MODEL` / `COHERE_LANGUAGE` | `CohereLabs/cohere-transcribe-arabic-07-2026` / `ar` | ASR model and language hint |
 | `COHERE_4BIT` | `0` | Load the ASR in 4-bit to free VRAM |
+| `ASR_TOKENS_PER_SECOND` | `25` | ASR token budget per second of audio; raise it if "ASR hit its budget" is logged |
 | `TRANSLATION_MODEL` | `Qwen/Qwen3.8-27B` | Source of the chat template and tokenizer |
+| `TRANSLATION_BACKEND` | `qwen` | `qwen` or `chat` (any instruction-tuned model steered by the system prompt) |
 | `TRANSLATION_ENGINE` | `llamacpp` | `llamacpp` (local `llama-server` with a GGUF) or `transformers` (in-process) |
+| `TRANSLATION_SOURCE_LANG` / `TRANSLATION_TARGET_LANG` | `ar` / `de` | ISO 639-1 language codes |
 | `LLAMA_GGUF_REPO` / `LLAMA_GGUF_FILE` | `unsloth/Qwen3.8-27B-GGUF` / `Qwen3.8-27B-Q8_0.gguf` | GGUF of `TRANSLATION_MODEL`; the file may also be a local path |
 | `LLAMA_CTX` / `LLAMA_THREADS` | `8192` / `1` | llama.cpp context window and CPU threads (the model runs fully on the GPU) |
 | `LLAMA_SPEC_TYPE` | `draft-mtp` | llama-server speculative decoding; empty disables it |
-| `LLAMA_SERVER_BIN` | `llama-server` | Path to the binary; `runpod-start.sh` downloads or builds it |
+| `LLAMA_STARTUP_SECONDS` / `LLAMA_SERVER_LOG` | `900` / `llama-server.log` (Runpod: `/tmp/llama-server.log`) | llama-server load timeout and log file |
+| `LLAMA_SERVER_BIN` | `llama-server` | Path to the binary; `llama-server` searches `PATH` and `/workspace/bin` |
+| `LLAMA_SERVER_DOWNLOAD_URL` / `LLAMA_TAG` / `LLAMA_DIR` | CUDA 12.8 release `b12361` / `b12361` / `/tmp/llama.cpp` | Otherwise download that release, else build `LLAMA_TAG` in `LLAMA_DIR` |
 | `TRANSLATION_CONTEXT_TURNS` | `4` | Earlier turns sent as context (llama.cpp: grows to twice this); `0` is fastest |
 | `TRANSLATION_THINKING` / `TRANSLATION_THINKING_TOKENS` | `off` / `1024` | Reasoning level and its token budget |
-| `TRANSLATION_SYSTEM_PROMPT` / `TRANSLATION_SEED_CONTEXT` / `TRANSLATION_GLOSSARY` | built-in / none / none | Prompt, fixed example pairs, enforced terms |
+| `TRANSLATION_TOKEN_RATIO` | `3.0` | Translator output budget as a multiple of the source length |
+| `TRANSLATION_SYSTEM_PROMPT` / `TRANSLATION_SEED_CONTEXT` / `TRANSLATION_GLOSSARY` | built-in / none / none | Prompt, fixed example pairs (JSON), enforced terms (`wrong=right,...`) |
 | `TRANSLATION_4BIT` / `TRANSLATION_DTYPE` | `0` / `auto` | transformers engine only |
-| `ASR_DEVICE` / `TRANSLATION_DEVICE` / `TTS_DEVICE` | `auto` / `auto` / `cpu` | `auto`, `cpu`, or `cuda:N` |
-| `PHONON_MODEL` / `PHONON_VOICE` / `PHONON_THREADS` | `hf://gradium/phonon-40m-de` / model default / `0` | Phonon checkpoint, [voice](https://huggingface.co/gradium/phonon-voices) and CPU threads |
-| `TORCH_CPU_THREADS` | `0` | CPU threads for PyTorch CPU ops such as the VAD |
-| `LIVEKIT_ROOM` | `arabic-asr-live` | Room name (must match the web server) |
+| `ASR_DEVICE` / `TRANSLATION_DEVICE` / `TTS_DEVICE` | `auto` / `auto` / `cpu` (Runpod: `cuda:0` / `cuda:0` / `cpu`) | `auto`, `cpu`, or `cuda:N` |
+| `PHONON_MODEL` / `PHONON_VOICE` / `PHONON_THREADS` | `hf://gradium/phonon-40m-de` / model default / `0` (Runpod: `2`) | Phonon checkpoint, [voice](https://huggingface.co/gradium/phonon-voices) and CPU threads |
+| `TORCH_CPU_THREADS` | `0` (Runpod: `1`) | CPU threads for PyTorch CPU ops such as the VAD |
 | `STREAM_TTS` / `INTERIM_CAPTIONS` | `1` / `1` | Speak each finished clause; live Arabic captions |
+| `TTS_FIRST_CHUNK_CHARS` / `TTS_CHUNK_CHARS` / `TTS_MAX_CHUNK_CHARS` / `TTS_MIN_CHUNK_CHARS` | `40` / `110` / `240` / `25` | Length of the first and later spoken chunks, the forced cut, the minimum |
 | `GPU_CONCURRENCY` | `2` (Runpod: `1`) | Model calls per device |
+| `AUDIO_QUEUE_MS` | `800` | LiveKit buffer in front of the audio encoder |
 | `LENGTH_CONTROL` / `SPEECH_LAG_SECONDS` / `MIN_LENGTH_RATIO` | `1` / `5.0` / `0.6` | Shorter renderings once the voice lags behind the speaker |
 | `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.0` / `2` / `60` | Optional catch-up tempo; turn dropping as an emergency brake |
+| `OUTPUT_EXPANSION_WARNING` | `2.0` | Warn when a turn makes more German seconds than this per Arabic second |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request hits it |
 | `END_SILENCE_SECONDS` / `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `0.7` / `12.0` / `4.0` / `1.0` | Segmentation |
 | `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `1.2` / `30` / `3` | Sentence assembly |
