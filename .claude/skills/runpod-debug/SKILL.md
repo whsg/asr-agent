@@ -7,8 +7,8 @@ description: Start, configure or debug the interpreter on the Runpod GPU Pod - r
 
 Start: `bash runpod-start.sh` in `/workspace/asr-agent`. Flow:
 
-1. `runpod-start.sh`: apt and pip install into `.venv`, loads `.env` (it
-   overrides Pod variables), checks CUDA, sets Pod-specific env
+1. `runpod-start.sh`: apt and pip install into `.venv`, loads `.env` (Pod
+   variables take precedence), checks CUDA, sets Pod-specific env
    (`HF_HOME=/workspace/.cache/huggingface`, `cuda:0`, `GPU_CONCURRENCY=1`,
    thread caps, `LLAMA_SERVER_LOG=/tmp/llama-server.log`), then starts
    `runpod-entrypoint.sh` and the FastAPI backend on port 8000.
@@ -19,8 +19,8 @@ Start: `bash runpod-start.sh` in `/workspace/asr-agent`. Flow:
    in parallel), loads Cohere ASR, Phonon, waits for llama-server, checks the
    GGUF vocabulary, warms up; `main` then logs `READY: Bot is in room ...`.
 
-Every setting is a line in `/workspace/asr-agent/.env` (complete list in
-`.env.example`); edit it there and restart the Pod.
+Every setting is a Pod environment variable (complete list in
+`.env.example`); change it under Edit Pod, which restarts the Pod.
 
 | Symptom | Look at | Usual fix |
 |---|---|---|

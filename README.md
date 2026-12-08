@@ -103,10 +103,11 @@ turn a1b2-7 | asr 410ms | mt 820ms (first token 170ms) | tts 640ms in 3 chunk(s)
 
 ## Configuration
 
-Configuration is read from `.env` in the repo root, which overrides the process
-environment. [.env.example](./.env.example) lists every variable with the
-values the Pod runs; copy it to `.env`. The defaults in `bot.py` apply only to
-variables missing from `.env`.
+Configuration comes from the environment; on the Pod, set every variable as a
+Pod environment variable. A `.env` in the repo root only fills in variables the
+environment does not set (locally, for example). [.env.example](./.env.example)
+lists every variable with the values the Pod runs. The defaults in `bot.py`
+apply to anything set nowhere.
 
 | Variable | Default | Description |
 |---|---|---|

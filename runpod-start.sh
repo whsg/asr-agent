@@ -48,20 +48,21 @@ export PATH="$VENV_DIR/bin:$PATH"
 
 if [[ -f "$PROJECT_ROOT/.env" ]]; then
     dotenv_exports="$("$VENV_PYTHON" - "$PROJECT_ROOT/.env" <<'PY'
+import os
 import re
 import shlex
 import sys
 from dotenv import dotenv_values
 
 for key, value in dotenv_values(sys.argv[1]).items():
-    if value is not None:
+    if value is not None and key not in os.environ:
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise SystemExit(f"Invalid environment variable name in .env: {key}")
         print(f"export {key}={shlex.quote(value)}")
 PY
 )"
-    # .env is the single source of configuration: its values override the Pod
-    # environment. Values are shell-quoted.
+    # Pod environment values take precedence; .env only fills in what the Pod
+    # does not set. Values are shell-quoted.
     eval "$dotenv_exports"
 fi
 

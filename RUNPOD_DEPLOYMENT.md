@@ -20,17 +20,12 @@ is too small fails at startup instead of running slowly.
    [Cohere Transcribe Arabic](https://huggingface.co/CohereLabs/cohere-transcribe-arabic-07-2026)
    and [Gradium Phonon German](https://huggingface.co/gradium/phonon-40m-de)
    with the account that owns `HF_TOKEN`. Qwen3.8 is public.
-3. Create the configuration: copy [.env.example](./.env.example) to
-   `/workspace/asr-agent/.env`, replace the `YOUR_...` placeholders
-   (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `HF_TOKEN`) and run
-   `chmod 600 .env`. `.env` lists every setting and is the single source of
-   configuration: its values override Pod environment variables. It is
-   git-ignored, so `git pull` never touches it. Edit it on the Pod, or upload a
-   local one:
-
-   ```powershell
-   scp -P PORT -i "C:\path\to\ssh-key" .env USER@HOST:/workspace/asr-agent/.env
-   ```
+3. Set the configuration as Pod environment variables (Edit Pod ->
+   Environment variables). [.env.example](./.env.example) lists every
+   variable with the values the Pod runs. Set the credentials (`LIVEKIT_URL`,
+   `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `HF_TOKEN`) as Runpod secrets via
+   the key icon, since plain Pod variables are not encrypted. Pod variables
+   always take precedence over a `.env` file, so none is needed on the Pod.
 
 4. Expose port `8000` as HTTP.
 5. In the Pod terminal:
@@ -45,9 +40,9 @@ GPU, finds or downloads `llama-server` (pinned CUDA 12.8 release `b12361`) and
 starts the bot and the FastAPI backend. Models download on the first start into
 `/workspace/.cache/huggingface` and are reused afterwards.
 
-Every setting (translator, segmentation, length control ...) is a line in
-`.env`; change it there and restart the Pod, for example
-`TRANSLATION_THINKING=low` or `TRANSLATION_CONTEXT_TURNS=6`.
+Every setting (translator, segmentation, length control ...) is a Pod
+environment variable; change it under Edit Pod and the Pod restarts, for
+example `TRANSLATION_THINKING=low` or `TRANSLATION_CONTEXT_TURNS=6`.
 
 The backend's `/api/session` has no authentication and issues 30-minute
 LiveKit participant tokens to anyone who can reach the Pod's HTTP URL. Do not
