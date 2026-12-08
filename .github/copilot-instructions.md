@@ -24,8 +24,8 @@ room. Latency and translation fidelity are the two things that matter.
     (child process), `LlamaCppTranslator` (production engine, `/completion`)
   - TTS chunking: `split_speakable`, `final_chunks`; `PhononSynthesizer`,
     `SpeechSynthesizer`, `time_stretch`
-  - sentence assembly (`STREAMING_ASR=0`): `incomplete_reason`, `merge_turns`
-  - streaming ASR (default): `StreamingTranscript` (LocalAgreement: words
+  - sentence assembly (default): `incomplete_reason`, `merge_turns`
+  - streaming ASR (experimental, `STREAMING_ASR=1`): `StreamingTranscript` (LocalAgreement: words
     fixed when two passes agree, sentences, buffer trim)
   - length control: `length_limit`, `with_length_limit`
   - pipeline: `Turn`, `TranslationContext`, `Pipeline` (`_stream_pass`,

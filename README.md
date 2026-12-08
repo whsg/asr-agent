@@ -68,7 +68,7 @@ not match the tokenizer.
 
 ### Keeping sentences whole
 
-- **Streaming ASR (default, `STREAMING_ASR=1`).** Cohere is run live the way
+- **Streaming ASR (experimental, `STREAMING_ASR=1`).** Cohere is run live the way
   simultaneous interpreting systems run an offline ASR model (the
   LocalAgreement policy of whisper-streaming): the speaker's audio is
   re-transcribed every `ASR_STEP_SECONDS` while it grows, and a word is fixed
@@ -81,7 +81,7 @@ not match the tokenizer.
   audio buffer is trimmed once its sentences are translated; beyond
   `MAX_STREAM_BUFFER_SECONDS` everything heard is translated and the buffer
   starts over.
-- **Segment-by-segment (`STREAMING_ASR=0`).** The earlier path: each VAD
+- **Segment-by-segment (default, `STREAMING_ASR=0`).** Each VAD
   segment is transcribed once. A segment that already holds a full clause ends
   on a 0.7 s pause (`END_SILENCE_SECONDS`); one with less than
   `MIN_SENTENCE_SECONDS` of speech needs `SHORT_SEGMENT_SILENCE_SECONDS`.
@@ -163,7 +163,7 @@ set, for example locally. Anything set nowhere uses the default below;
 | `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.0` / `2` / `60` | Optional catch-up tempo; turn dropping as an emergency brake |
 | `OUTPUT_EXPANSION_WARNING` | `2.0` | Warn when a turn makes more German seconds than this per Arabic second |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request hits it |
-| `STREAMING_ASR` / `ASR_STEP_SECONDS` / `STREAM_PAUSE_SECONDS` | `1` / `1.0` / `0.4` | Streaming ASR on; a pass per second of new speech; VAD pause that marks a trim point |
+| `STREAMING_ASR` / `ASR_STEP_SECONDS` / `STREAM_PAUSE_SECONDS` | `0` / `1.0` / `0.4` | Experimental streaming ASR; a pass per second of new speech; VAD pause that marks a trim point |
 | `STREAM_END_SILENCE_SECONDS` / `STREAM_HOLD_SECONDS` / `MAX_STREAM_BUFFER_SECONDS` | `1.0` / `2.5` / `20` | Silence that confirms a sentence end at the pause / releases text without one; longest buffer per pass |
 | `END_SILENCE_SECONDS` / `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `0.7` / `12.0` / `4.0` / `1.0` | Segmentation (`MAX_UTTERANCE_SECONDS` applies to both paths, the rest to `STREAMING_ASR=0`) |
 | `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `1.2` / `30` / `3` | Sentence assembly (`STREAMING_ASR=0`) |

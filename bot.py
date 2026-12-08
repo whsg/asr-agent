@@ -455,9 +455,11 @@ TRANSLATION_MIN_WORDS = _env_int("TRANSLATION_MIN_WORDS", 3)
 # re-transcribed while it grows, a word is fixed once two consecutive passes
 # agree on it, and a sentence goes to the translator as soon as its final mark
 # is fixed, i.e. confirmed by the words heard after it. VAD pauses no longer end
-# a sentence; they only mark where the audio buffer may later be trimmed. Off:
-# the segment-by-segment path with sentence assembly above.
-STREAMING_ASR = _env_flag("STREAMING_ASR", True)
+# a sentence; they only mark where the audio buffer may later be trimmed. Off
+# (default): the segment-by-segment path with sentence assembly above. On a
+# live khutba Cohere rarely ended a sentence with . ؟ or ! (it uses ،), so the
+# buffer only ever closed at MAX_STREAM_BUFFER_SECONDS; experimental for now.
+STREAMING_ASR = _env_flag("STREAMING_ASR", False)
 # New speech between two passes while someone speaks.
 ASR_STEP_SECONDS = _env_positive_float("ASR_STEP_SECONDS", 1.0)
 ASR_STEP_CHUNKS = max(1, round(ASR_STEP_SECONDS / CHUNK_SECONDS))
