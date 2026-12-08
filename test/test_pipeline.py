@@ -394,6 +394,28 @@ def test_a_held_fragment_waits_while_the_speaker_is_still_talking(bot, monkeypat
     assert pipeline._held["speaker"].source_text == "ونعوذ بالله من"
 
 
+@pytest.mark.parametrize("text, cleaned", [
+    ("@@@فراغ", ""),
+    (" ... ", ""),
+    ("السلام عليكم @@@فراغ", "السلام عليكم"),
+])
+def test_no_speech_placeholders_are_removed_from_the_transcript(bot, text, cleaned):
+    assert bot.clean_transcript(text) == cleaned
+
+
+def test_a_segment_without_speech_is_neither_captioned_nor_translated(bot, monkeypatch):
+    monkeypatch.setattr(bot, "SENTENCE_HOLD_SECONDS", 0.05)
+    translator = RecordingTranslator()
+    pipeline, room, _ = make_pipeline(bot, asr=ScriptedAsr(["@@@فراغ"]), translator=translator)
+
+    assert assemble(bot, pipeline, translator, [utterance(bot, 0)], wait=0.3) == []
+    assert not pipeline._held
+    finals = [json.loads(p) for topic, p in room.local_participant.messages
+              if topic == bot.TRANSCRIPT_TOPIC]
+    assert [(m["type"], m["text"]) for m in finals] == [("final", "")], \
+        "an empty final removes the caption line in the browser"
+
+
 # ---------------------------------------------------------------------------
 # Pipeline
 # ---------------------------------------------------------------------------
@@ -888,3 +910,69 @@ def test_a_backlog_is_spoken_faster_instead_of_being_skipped(bot, monkeypatch):
     # Every chunk still went out; only its duration changed.
     assert caught_up > baseline / 1.25
 
+
+
+# ---------------------------------------------------------------------------
+# Length control
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lag, limit", [
+    (1.0, None),  # in step: translated freely
+    (6.0, 7),  # 1 s beyond SPEECH_LAG_SECONDS: 3 s of speech left for this turn
+    (20.0, 5),  # far behind: condensed, but never below MIN_LENGTH_RATIO
+])
+def test_the_word_limit_follows_the_lag(bot, monkeypatch, lag, limit):
+    monkeypatch.setattr(bot, "SPEECH_LAG_SECONDS", 5.0)
+    monkeypatch.setattr(bot, "MIN_LENGTH_RATIO", 0.6)
+    monkeypatch.setattr(bot, "TRANSLATION_MIN_WORDS", 3)
+    assert bot.length_limit(4.0, lag, 8, words_per_second=2.4, words_per_source_word=1.4) == limit
+
+
+def test_a_lagging_voice_asks_for_a_shorter_rendering(bot, monkeypatch):
+    monkeypatch.setattr(bot, "LENGTH_CONTROL", True)
+    monkeypatch.setattr(bot, "SPEECH_LAG_SECONDS", 5.0)
+    translator = RecordingTranslator()
+    pipeline, _, _ = make_pipeline(bot, translator=translator)
+    pipeline._playout_backlog = 20.0
+    source = "إن الله يأمر بالعدل والإحسان وإيتاء ذي القربى"
+
+    async def scenario():
+        for index, voiced in enumerate((True, False, True)):
+            turn = utterance(bot, index, seconds=4.0)
+            turn.source_text = source
+            turn.wants_audio = voiced
+            await pipeline._translate(turn)
+
+    asyncio.run(scenario())
+
+    voiced, captions_only, _ = translator.texts
+    assert voiced.startswith(source) and "at most 5 words" in voiced
+    assert captions_only == source, "captions without a voice are never shortened"
+    # Each prompt is repeated exactly as sent, so llama.cpp can extend its cache.
+    assert [sent for sent, _ in translator.contexts[2]] == [voiced, captions_only]
+
+
+def test_the_backlog_shrinks_while_a_chunk_is_playing(bot):
+    """The lag must be current mid-chunk, not only once a long chunk has ended."""
+    seen: list[float] = []
+
+    class Probe(CountingAudioSource):
+        async def capture_frame(self, frame) -> None:
+            await super().capture_frame(frame)
+            seen.append(pipeline._playout_backlog)
+
+    pipeline, _, _ = make_pipeline(bot, source=Probe())
+
+    async def scenario():
+        worker = asyncio.create_task(pipeline.run_playout())
+        one_second = np.zeros(bot.AUDIO_SAMPLE_RATE, dtype=np.float32)
+        pipeline._enqueue_playout(bot.AudioChunk(utterance(bot, 0), one_second, last=True))
+        await pipeline.playout_queue.join()
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert seen[25] == pytest.approx(0.5, abs=0.03), "half played, half still owed"
+    assert pipeline._playout_backlog == pytest.approx(0.0, abs=1e-6)

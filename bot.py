@@ -342,17 +342,31 @@ AUDIO_FRAME_SAMPLES = AUDIO_SAMPLE_RATE // 50
 AUDIO_QUEUE_MS = _env_int("AUDIO_QUEUE_MS", 800)
 # Silence inserted between two turns so they do not run into each other.
 TURN_GAP_SECONDS = 0.12
-# Falling behind is answered by speaking faster before anything is dropped: a
-# listener tolerates a quicker interpreter, but a skipped sentence is content
-# they never get back. Playout is compressed in time only, so the pitch is
-# unchanged. 1.0 disables the catch-up and restores drop-only behaviour.
-MAX_PLAYOUT_SPEED = _env_positive_float("MAX_PLAYOUT_SPEED", 1.25)
-# Backlog at which the speed-up starts; it reaches MAX_PLAYOUT_SPEED exactly
+# The voice keeps pace through length control (below), so it speaks at normal
+# speed. Above 1.0, a backlog is additionally played faster (time compression
+# only, the pitch is unchanged) before anything is dropped.
+MAX_PLAYOUT_SPEED = _env_positive_float("MAX_PLAYOUT_SPEED", 1.0)
+# Backlog at which that speed-up starts; it reaches MAX_PLAYOUT_SPEED exactly
 # where MAX_AUDIO_BACKLOG_SECONDS would begin to drop turns.
 SPEEDUP_BACKLOG_SECONDS = _env_positive_float("SPEEDUP_BACKLOG_SECONDS", 2.0)
-# Last resort: if even the faster playout cannot keep up, the oldest unplayed
-# turns are dropped. Without this the lag grows forever.
-MAX_AUDIO_BACKLOG_SECONDS = _env_positive_float("MAX_AUDIO_BACKLOG_SECONDS", 10.0)
+# Emergency brake only: with length control the backlog stays near
+# SPEECH_LAG_SECONDS, so whole queued turns are dropped only if it fails.
+MAX_AUDIO_BACKLOG_SECONDS = _env_positive_float("MAX_AUDIO_BACKLOG_SECONDS", 60.0)
+# Length control, the way a simultaneous interpreter keeps pace: German runs
+# longer than Arabic, so at normal speed a continuous sermon would leave the
+# voice further behind with every sentence. Each spoken turn may take as long as
+# its Arabic did plus whatever the voice is ahead of SPEECH_LAG_SECONDS; once it
+# lags further, the translator is asked to say the same in fewer words until the
+# lag is back. Turns without speech output are always translated in full.
+LENGTH_CONTROL = _env_flag("LENGTH_CONTROL", True)
+SPEECH_LAG_SECONDS = _env_positive_float("SPEECH_LAG_SECONDS", 5.0)
+# Floor for that length, as a share of the Arabic duration, so a lagging voice
+# is condensed but never reduced to a telegram.
+MIN_LENGTH_RATIO = _env_positive_float("MIN_LENGTH_RATIO", 0.6)
+# Starting points until the first turns have been measured: German words
+# Phonon speaks per second, and German words per Arabic word of a translation.
+INITIAL_TTS_WORDS_PER_SECOND = 2.4
+INITIAL_WORDS_PER_SOURCE_WORD = 1.4
 # The ratio that actually decides whether the agent can keep up: seconds of
 # synthesised German per second of Arabic speech. Above 1.0 the backlog grows
 # no matter how fast the models are, so outliers are reported per turn.
@@ -812,6 +826,17 @@ def pin_cuda_device() -> None:
 # ---------------------------------------------------------------------------
 # ASR
 # ---------------------------------------------------------------------------
+
+
+# Cohere answers a segment without speech (a breath, noise, echo) with a
+# placeholder such as "@@@فراغ" ("empty") instead of an empty transcript.
+_ASR_PLACEHOLDER = re.compile(r"@@@\S*")
+
+
+def clean_transcript(text: str) -> str:
+    """The transcript without no-speech placeholders; empty if no word remains."""
+    text = " ".join(_ASR_PLACEHOLDER.sub(" ", text).split())
+    return text if any(char.isalpha() for char in text) else ""
 
 
 class AsrEngine:
@@ -1673,6 +1698,40 @@ def merge_turns(first: "Turn", second: "Turn") -> "Turn":
 
 
 # ---------------------------------------------------------------------------
+# Length control
+# ---------------------------------------------------------------------------
+
+
+def length_limit(speech_seconds: float, lag_seconds: float, source_words: int,
+                 words_per_second: float, words_per_source_word: float) -> int | None:
+    """Most German words a spoken turn may use, or None to translate it freely.
+
+    The turn may take as long to speak as its Arabic did, plus the slack left
+    below SPEECH_LAG_SECONDS. Spoken while the next Arabic turn comes in, that
+    holds the lag at SPEECH_LAG_SECONDS instead of letting it grow.
+    """
+    seconds = max(speech_seconds + SPEECH_LAG_SECONDS - lag_seconds,
+                  speech_seconds * MIN_LENGTH_RATIO)
+    limit = max(TRANSLATION_MIN_WORDS, int(seconds * words_per_second))
+    return limit if limit < source_words * words_per_source_word else None
+
+
+def with_length_limit(text: str, limit: int | None) -> str:
+    """The translator's input, with the word limit appended when there is one."""
+    if limit is None:
+        return text
+    return (
+        f"{text}\n\n(Interpret in at most {limit} words: keep every statement, negation, "
+        "ruling, name and the meaning of any Qur'an or Hadith quote; shorten only the "
+        "wording, repetitions and set phrases.)"
+    )
+
+
+def _ema(current: float, sample: float, weight: float = 0.2) -> float:
+    return current + weight * (sample - current)
+
+
+# ---------------------------------------------------------------------------
 # Pipeline
 # ---------------------------------------------------------------------------
 
@@ -1698,6 +1757,10 @@ class Turn:
     first_audio_at: float | None = None
     chunks: int = 0
     played_speed: float = 1.0
+    # Word limit the translator was given (None: translated freely), and the
+    # exact text it was sent, which is what the translation context must repeat.
+    length_limit: int | None = None
+    prompt_text: str = ""
 
 
 @dataclass
@@ -1781,6 +1844,11 @@ class Pipeline:
         self._playout_backlog = 0.0
         self._backlog_warned = 0.0
         self._playing_turn: str | None = None
+        # Length control: words handed to the TTS but not yet synthesised, and
+        # the running measurements the word limit is derived from.
+        self._pending_speech_words = 0
+        self._words_per_second = INITIAL_TTS_WORDS_PER_SECOND
+        self._words_per_source_word = INITIAL_WORDS_PER_SOURCE_WORD
         self._background: set[asyncio.Task] = set()
 
     def _spawn(self, coro) -> asyncio.Task:
@@ -1816,7 +1884,9 @@ class Pipeline:
                     logger.exception("Transcription failed")
                     continue
                 turn.asr_ms = (time.monotonic() - started) * 1000
-                turn.source_text = (text or "").strip()
+                turn.source_text = clean_transcript(text or "")
+                if text and not turn.source_text:
+                    logger.debug("No speech in %s, ignored: %r", turn.utterance_id, text)
                 await self._send(turn.identity, "final", turn.utterance_id, turn.source_text, TRANSCRIPT_TOPIC)
                 if turn.source_text:
                     self._assemble(turn)
@@ -1898,7 +1968,7 @@ class Pipeline:
             utterance_id = speaker.utterance_id
             self._interim_sizes[speaker.identity] = speaker.pending_chunks
             try:
-                text = await self.gpu.run(PRIO_INTERIM, self.asr.transcribe, audio)
+                text = clean_transcript(await self.gpu.run(PRIO_INTERIM, self.asr.transcribe, audio))
             except Exception:
                 logger.exception("Interim transcription failed")
                 await asyncio.sleep(0.5)
@@ -1954,13 +2024,16 @@ class Pipeline:
 
         def generate() -> None:
             try:
-                self.translator.stream(turn.source_text, context, emit)
+                self.translator.stream(turn.prompt_text, context, emit)
             except BaseException as exc:  # noqa: BLE001 - surfaced below
                 failure.append(exc)
             finally:
                 loop.call_soon_threadsafe(pieces.put_nowait, None)
 
         async with self.translation_gpu.reserve(PRIO_TURN):
+            # Measured only now: everything queued ahead of this turn is known.
+            turn.length_limit = self._length_limit(turn)
+            turn.prompt_text = with_length_limit(turn.source_text, turn.length_limit)
             worker = asyncio.create_task(asyncio.to_thread(generate))
             buffer = ""
             spoken = ""
@@ -1993,7 +2066,7 @@ class Pipeline:
                                 break
                             chunk_index += 1
                             spoken += chunk
-                            self.tts_queue.put_nowait((turn, chunk, False))
+                            self._queue_speech(turn, chunk, False)
             finally:
                 await worker
         if failure:
@@ -2009,7 +2082,15 @@ class Pipeline:
             turn.identity, "translation", turn.utterance_id, turn.translation, TRANSLATION_TOPIC
         )
         if turn.translation and TRANSLATION_CONTEXT_TURNS:
-            self.translation_context.append((turn.source_text, turn.translation))
+            # The text exactly as sent, word limit included: the context must
+            # extend the previous prompt, or llama-server re-processes it all.
+            self.translation_context.append((turn.prompt_text, turn.translation))
+        if turn.translation and turn.length_limit is None:
+            source_words = len(turn.source_text.split())
+            if source_words >= TRANSLATION_MIN_WORDS:
+                self._words_per_source_word = _ema(
+                    self._words_per_source_word, len(turn.translation.split()) / source_words
+                )
 
         if not turn.wants_audio or not turn.translation:
             self._log_turn(turn)
@@ -2018,11 +2099,27 @@ class Pipeline:
         tail = final_chunks(rest, chunk_index)
         if tail:
             for position, chunk in enumerate(tail):
-                self.tts_queue.put_nowait((turn, chunk, position == len(tail) - 1))
+                self._queue_speech(turn, chunk, position == len(tail) - 1)
         elif STREAM_TTS and spoken:
-            self.tts_queue.put_nowait((turn, "", True))
+            self._queue_speech(turn, "", True)
         else:
             self._log_turn(turn)
+
+    def _queue_speech(self, turn: Turn, text: str, last: bool) -> None:
+        self._pending_speech_words += len(text.split())
+        self.tts_queue.put_nowait((turn, text, last))
+
+    def _lag_seconds(self) -> float:
+        """How far the voice is behind: unplayed audio plus text not yet synthesised."""
+        return self._playout_backlog + self._pending_speech_words / self._words_per_second
+
+    def _length_limit(self, turn: Turn) -> int | None:
+        if not LENGTH_CONTROL or not turn.wants_audio or turn.audio is None:
+            return None
+        return length_limit(
+            turn.audio.size / SAMPLE_RATE, self._lag_seconds(), len(turn.source_text.split()),
+            self._words_per_second, self._words_per_source_word,
+        )
 
     # -- stage 3: TTS -------------------------------------------------------
 
@@ -2030,6 +2127,7 @@ class Pipeline:
         while True:
             turn, text, last = await self.tts_queue.get()
             samples = np.zeros(0, dtype=np.float32)
+            words = len(text.split())
             try:
                 text = apply_glossary(text)
                 if is_speakable(text):
@@ -2038,10 +2136,15 @@ class Pipeline:
                     turn.tts_ms += (time.monotonic() - started) * 1000
                     turn.chunks += 1
                     turn.audio_seconds += samples.size / AUDIO_SAMPLE_RATE
+                    if words >= 4 and samples.size:
+                        self._words_per_second = _ema(
+                            self._words_per_second, words / (samples.size / AUDIO_SAMPLE_RATE)
+                        )
             except Exception:
                 logger.exception("Speech synthesis for %s failed", turn.identity)
                 samples = np.zeros(0, dtype=np.float32)
             finally:
+                self._pending_speech_words = max(0, self._pending_speech_words - words)
                 self.tts_queue.task_done()
             # Exactly one chunk per turn carries `last`, and only the playout
             # stage reports the turn, so the timing line is logged once.
@@ -2146,10 +2249,7 @@ class Pipeline:
                     if speed > 1.0:
                         chunk.turn.played_speed = max(chunk.turn.played_speed, speed)
                         samples = await asyncio.to_thread(time_stretch, chunk.samples, speed)
-                    await self._stream_samples(samples)
-                    self._playout_backlog = max(
-                        0.0, self._playout_backlog - chunk.samples.size / AUDIO_SAMPLE_RATE
-                    )
+                    await self._stream_samples(samples, chunk.samples.size / AUDIO_SAMPLE_RATE)
                     if self._playout_backlog <= SPEEDUP_BACKLOG_SECONDS:
                         self._backlog_warned = 0.0
                 if chunk.last:
@@ -2164,8 +2264,11 @@ class Pipeline:
             finally:
                 self.playout_queue.task_done()
 
-    async def _stream_samples(self, waveform: np.ndarray) -> None:
+    async def _stream_samples(self, waveform: np.ndarray, backlog_seconds: float = 0.0) -> None:
+        """Streams the waveform; `backlog_seconds` of backlog are paid off frame by frame,
+        so the lag the length control reads is current even during a long chunk."""
         samples = (np.clip(np.nan_to_num(waveform), -1.0, 1.0) * 32767).astype(np.int16)
+        per_sample = backlog_seconds / samples.size if samples.size else 0.0
         for offset in range(0, samples.size, AUDIO_FRAME_SAMPLES):
             frame_samples = np.ascontiguousarray(samples[offset:offset + AUDIO_FRAME_SAMPLES])
             if frame_samples.size == 0:
@@ -2177,6 +2280,8 @@ class Pipeline:
                 samples_per_channel=frame_samples.size,
             )
             await self.audio_source.capture_frame(frame)
+            if per_sample:
+                self._playout_backlog = max(0.0, self._playout_backlog - frame_samples.size * per_sample)
 
     # -- reporting ----------------------------------------------------------
 
@@ -2192,6 +2297,8 @@ class Pipeline:
             f"asr {turn.asr_ms:.0f}ms",
             f"mt {turn.translation_ms:.0f}ms (first token {turn.first_token_ms:.0f}ms)",
         ]
+        if turn.length_limit is not None:
+            parts.append(f"limit {turn.length_limit} words ({len(turn.translation.split())} used)")
         if turn.chunks:
             rtf = (turn.tts_ms / 1000) / max(turn.audio_seconds, 1e-6)
             expansion = turn.audio_seconds / speech if speech else 0.0
@@ -2466,6 +2573,12 @@ async def main() -> None:
         "on" if STREAM_TTS else "off",
         "on" if INTERIM_CAPTIONS else "off",
     )
+    if LENGTH_CONTROL:
+        logger.info("Length control: shorter renderings once the voice lags more than %.1f s "
+                    "(never below %.0f%% of the Arabic duration)",
+                    SPEECH_LAG_SECONDS, MIN_LENGTH_RATIO * 100)
+    else:
+        logger.info("Length control: off")
     logger.info("Catch-up: playout up to %.2fx from %.1f s backlog, turns dropped only beyond %.1f s",
                 MAX_PLAYOUT_SPEED, SPEEDUP_BACKLOG_SECONDS, MAX_AUDIO_BACKLOG_SECONDS)
     if TRANSLATION_ENGINE == "llamacpp" and TRANSLATION_CONTEXT_TURNS:

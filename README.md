@@ -82,9 +82,15 @@ not match the tokenizer.
 - ASR and translator token budgets are derived from the input with a wide
   margin, and the bot **logs a warning naming the variable to raise** whenever
   a request hits its budget.
-- A backlog is paid for with **tempo before content**: playout speeds up from
-  `SPEEDUP_BACKLOG_SECONDS` to `MAX_PLAYOUT_SPEED` (WSOLA), and only then are
-  **whole turns** skipped, never the turn currently being spoken.
+- **Length control keeps pace without losing content.** German runs longer
+  than Arabic, so at normal speed a continuous sermon would leave the voice
+  further behind with every sentence. Once the voice lags more than
+  `SPEECH_LAG_SECONDS`, the translator is asked for the same content in fewer
+  words (never below `MIN_LENGTH_RATIO` of the Arabic duration) until the lag
+  is back. Playout stays at normal speed; dropping whole queued turns (never
+  the one being spoken) is only an emergency brake at
+  `MAX_AUDIO_BACKLOG_SECONDS`. `MAX_PLAYOUT_SPEED` above 1 adds a faster
+  playout (WSOLA) from `SPEEDUP_BACKLOG_SECONDS` before that brake.
 - `split_speakable` is covered by a property test that asserts the spoken
   chunks reassemble the translation word for word.
 
@@ -121,7 +127,8 @@ Pod-specific values. All variables are documented in [.env.example](./.env.examp
 | `LIVEKIT_ROOM` | `arabic-asr-live` | Room name (must match the web server) |
 | `STREAM_TTS` / `INTERIM_CAPTIONS` | `1` / `1` | Speak each finished clause; live Arabic captions |
 | `GPU_CONCURRENCY` | `2` (Runpod: `1`) | Model calls per device |
-| `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.25` / `2` / `10` | Catch-up tempo and turn dropping |
+| `LENGTH_CONTROL` / `SPEECH_LAG_SECONDS` / `MIN_LENGTH_RATIO` | `1` / `5.0` / `0.6` | Shorter renderings once the voice lags behind the speaker |
+| `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.0` / `2` / `60` | Optional catch-up tempo; turn dropping as an emergency brake |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request hits it |
 | `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `12.0` / `2.5` / `1.0` | Segmentation |
 | `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `2.0` / `30` / `3` | Sentence assembly |
