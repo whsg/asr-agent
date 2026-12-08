@@ -267,10 +267,12 @@ def test_a_long_segment_still_ends_on_a_short_pause(bot):
     """Latency must not suffer once a full clause has been spoken."""
     segmenter = bot.Segmenter()
     rng = np.random.default_rng(4)
-    long_speech = (rng.standard_normal(int(bot.SAMPLE_RATE * 4)) * 0.5).astype(np.float32)
+    seconds = bot.MIN_SENTENCE_SECONDS + 1.0
+    long_speech = (rng.standard_normal(int(bot.SAMPLE_RATE * seconds)) * 0.5).astype(np.float32)
+    pause = (bot.END_SILENCE_SECONDS + bot.SHORT_SEGMENT_SILENCE_SECONDS) / 2
 
     assert segmenter.feed(long_speech) == []
-    finished = segmenter.feed(np.zeros(int(bot.SAMPLE_RATE * 0.5), dtype=np.float32))
+    finished = segmenter.feed(np.zeros(int(bot.SAMPLE_RATE * pause), dtype=np.float32))
     assert len(finished) == 1 and finished[0] is not None
 
 

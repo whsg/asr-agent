@@ -394,15 +394,16 @@ CHUNK_SECONDS = VAD_CHUNK / SAMPLE_RATE
 SPEECH_START_PROB = 0.5
 SPEECH_KEEP_PROB = 0.35
 # Trailing silence that ends an utterance once it already contains a full
-# clause (env END_SILENCE_SECONDS, default 0.4 s).
-END_SILENCE_SECONDS = _env_positive_float("END_SILENCE_SECONDS", 0.4)
+# clause. A khutba is full of short pauses for effect inside a sentence, so
+# this is longer than a conversational end of turn.
+END_SILENCE_SECONDS = _env_positive_float("END_SILENCE_SECONDS", 0.7)
 END_SILENCE_CHUNKS = round(END_SILENCE_SECONDS / CHUNK_SECONDS)
 # A speaker pausing for effect mid-sentence must not end the utterance: below
 # MIN_SENTENCE_SECONDS of actual speech, a much longer pause is required before
 # the segment is closed. Fragmenting sentences is expensive twice over - the
 # translator loses the context it needs, and every extra turn pays the TTS
 # engine's fixed per-call cost, which is what pushes synthesis past real time.
-MIN_SENTENCE_SECONDS = _env_positive_float("MIN_SENTENCE_SECONDS", 2.5)
+MIN_SENTENCE_SECONDS = _env_positive_float("MIN_SENTENCE_SECONDS", 4.0)
 SHORT_SEGMENT_SILENCE_SECONDS = _env_positive_float("SHORT_SEGMENT_SILENCE_SECONDS", 1.0)
 SHORT_SEGMENT_SILENCE_CHUNKS = round(SHORT_SEGMENT_SILENCE_SECONDS / CHUNK_SECONDS)
 PRE_ROLL_CHUNKS = round(0.25 / CHUNK_SECONDS)
@@ -423,7 +424,7 @@ INTERIM_STEP_CHUNKS = round(0.6 / CHUNK_SECONDS)
 SENTENCE_ASSEMBLY = _env_flag("SENTENCE_ASSEMBLY", True)
 # How long an incomplete fragment waits for its continuation once the speaker
 # is silent and nothing of theirs is left in the ASR. Then it is translated as is.
-SENTENCE_HOLD_SECONDS = _env_positive_float("SENTENCE_HOLD_SECONDS", 2.0)
+SENTENCE_HOLD_SECONDS = _env_positive_float("SENTENCE_HOLD_SECONDS", 1.2)
 # Upper bound for merged speech: beyond it the text is translated even if it
 # still looks unfinished, so latency and the translator's input stay bounded.
 MAX_SENTENCE_SECONDS = _env_positive_float("MAX_SENTENCE_SECONDS", 30.0)

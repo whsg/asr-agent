@@ -66,7 +66,7 @@ not match the tokenizer.
 ### Keeping sentences whole
 
 - **Adaptive end-of-speech.** A segment that already holds a full clause ends on
-  a short 0.4 s pause; one with less than `MIN_SENTENCE_SECONDS` of speech
+  a 0.7 s pause (`END_SILENCE_SECONDS`); one with less than `MIN_SENTENCE_SECONDS` of speech
   needs `SHORT_SEGMENT_SILENCE_SECONDS`, so a breath never ends a sentence.
 - **Sentence assembly.** A segment is held and merged with the speaker's next
   one if it was split at `MAX_UTTERANCE_SECONDS`, ends on a comma, colon or
@@ -130,8 +130,8 @@ Pod-specific values. All variables are documented in [.env.example](./.env.examp
 | `LENGTH_CONTROL` / `SPEECH_LAG_SECONDS` / `MIN_LENGTH_RATIO` | `1` / `5.0` / `0.6` | Shorter renderings once the voice lags behind the speaker |
 | `MAX_PLAYOUT_SPEED` / `SPEEDUP_BACKLOG_SECONDS` / `MAX_AUDIO_BACKLOG_SECONDS` | `1.0` / `2` / `60` | Optional catch-up tempo; turn dropping as an emergency brake |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request hits it |
-| `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `12.0` / `2.5` / `1.0` | Segmentation |
-| `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `2.0` / `30` / `3` | Sentence assembly |
+| `END_SILENCE_SECONDS` / `MAX_UTTERANCE_SECONDS` / `MIN_SENTENCE_SECONDS` / `SHORT_SEGMENT_SILENCE_SECONDS` | `0.7` / `12.0` / `4.0` / `1.0` | Segmentation |
+| `SENTENCE_ASSEMBLY` / `SENTENCE_HOLD_SECONDS` / `MAX_SENTENCE_SECONDS` / `TRANSLATION_MIN_WORDS` | `1` / `1.2` / `30` / `3` | Sentence assembly |
 
 ## Web client on your PC
 
