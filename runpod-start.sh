@@ -4,12 +4,6 @@ set -Eeuo pipefail
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_ROOT"
 
-# Optional quick-test credentials: uncomment and replace every placeholder.
-# Keep real values local to the Pod; do not commit them to the branch.
-export LIVEKIT_URL="wss://sts-spxqczbe.livekit.cloud"
-export LIVEKIT_API_KEY="APID2mWegf8UgVL"
-export LIVEKIT_API_SECRET="4u8tFhhSZeFO9nOXrtnAT3km3O0zfO265rWPZM6FIftB"
-
 if [[ -z "${LIVEKIT_URL:-}" || -z "${LIVEKIT_API_KEY:-}" || -z "${LIVEKIT_API_SECRET:-}" || -z "${HF_TOKEN:-}" ]] \
     && [[ ! -f "$PROJECT_ROOT/.env" ]]; then
     echo "Set the required credentials in the Pod environment or provide a .env file in the project root." >&2
@@ -110,7 +104,7 @@ export LLAMA_GGUF_REPO="${LLAMA_GGUF_REPO:-unsloth/Qwen3.8-27B-GGUF}"
 export LLAMA_GGUF_FILE="${LLAMA_GGUF_FILE:-Qwen3.8-27B-Q8_0.gguf}"
 export LLAMA_CTX="${LLAMA_CTX:-8192}"
 export LLAMA_SPEC_TYPE="${LLAMA_SPEC_TYPE-draft-mtp}"
-export TRANSLATION_THINKING="${TRANSLATION_THINKING:-low}"
+export TRANSLATION_THINKING="${TRANSLATION_THINKING:-off}"
 export LLAMA_THREADS="${LLAMA_THREADS:-1}"
 export LLAMA_SERVER_LOG="${LLAMA_SERVER_LOG:-/tmp/llama-server.log}"
 export ASR_DEVICE="${ASR_DEVICE:-cuda:0}"
@@ -121,6 +115,8 @@ export GPU_CONCURRENCY="${GPU_CONCURRENCY:-1}"
 export TORCH_CPU_THREADS="${TORCH_CPU_THREADS:-1}"
 export PHONON_THREADS="${PHONON_THREADS:-2}"
 export COHERE_4BIT="${COHERE_4BIT:-0}"
+export MAX_UTTERANCE_SECONDS="${MAX_UTTERANCE_SECONDS:-20}"
+
 
 if [[ ! "$BACKEND_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$BACKEND_PORT < 1 || 10#$BACKEND_PORT > 65535 )); then
     echo "BACKEND_PORT must be an integer from 1 to 65535." >&2

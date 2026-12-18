@@ -85,6 +85,22 @@ def _env_positive_float(name: str, default: float) -> float:
     return value
 
 
+def _env_nonnegative_float(name: str, default: float) -> float:
+    """Like _env_positive_float, but 0 is a valid value (usually "disabled")."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Invalid %s=%r; using %s instead", name, raw, default)
+        return default
+    if value < 0:
+        logger.warning("%s must be >= 0; using %s instead", name, default)
+        return default
+    return value
+
+
 def _env_int(name: str, default: int, minimum: int = 1) -> int:
     """Reads an integer >= minimum from the env, falling back to the default."""
     raw = os.getenv(name, "").strip()
@@ -215,15 +231,27 @@ TRANSLATION_SYSTEM_PROMPT = os.getenv("TRANSLATION_SYSTEM_PROMPT", "").strip() o
     "In German: 'Allahs Segen und Friede seien auf ihm' (not casual blessings).\n"
     "\n"
     "Streaming and uncertainty:\n"
-    "- Input is short ASR fragments, possibly incomplete. Translate only what is "
-    "present. Do NOT predict continuations, complete Qur'anic verses, or invent "
-    "Islamic rulings.\n"
+    "- Input is short ASR fragments, possibly incomplete. If the current source "
+    "stops mid-sentence, output nothing and wait for the next source message: it "
+    "carries the continuation, and only the complete sentence is translated.\n"
+    "- Never output a partial sentence and never end with an ellipsis or any "
+    "continuation marker ('...', '…', '[...]', trailing dash). The translation "
+    "must read as a finished {tgt} sentence.\n"
+    "- Do NOT predict continuations, complete Qur'anic verses, or invent Islamic "
+    "rulings.\n"
     "- If ambiguity remains after using context and Islamic sources, preserve it "
     "faithfully rather than choosing an unsupported reading.\n"
     "\n"
+    "ASR artefacts (never translate, repeat or explain these):\n"
+    "- An ayah/verse number in parentheses, e.g. '(12)' or '(٣)', is an ASR "
+    "hallucination, not something the imam said. Leave it out of the translation.\n"
+    "- An '@' symbol followed by Arabic noise is an ASR hallucination. Ignore the "
+    "'@' and everything after it.\n"
+    "\n"
     "Output:\n"
-    "- Reply with {tgt} translation only, no preamble. Reflect authentic Islamic "
-    "meaning grounded in Qur'an, Hadith and scholarly tradition."
+    "- Reply with the {tgt} translation only, no preamble, no trailing ellipsis, "
+    "no commentary. Reflect authentic Islamic meaning grounded in Qur'an, Hadith "
+    "and scholarly tradition."
 ).format_map({
     # Language names, not ISO codes: "Reply with German" steers a model, "de" barely.
     key: {"ar": "Arabic", "de": "German", "en": "English", "fr": "French", "es": "Spanish",
@@ -366,12 +394,14 @@ TURN_GAP_SECONDS = 0.12
 # they never get back. Playout is compressed in time only, so the pitch is
 # unchanged. 1.0 disables the catch-up and restores drop-only behaviour.
 MAX_PLAYOUT_SPEED = _env_positive_float("MAX_PLAYOUT_SPEED", 1.25)
-# Backlog at which the speed-up starts; it reaches MAX_PLAYOUT_SPEED exactly
-# where MAX_AUDIO_BACKLOG_SECONDS would begin to drop turns.
+# Backlog at which the speed-up starts; it reaches MAX_PLAYOUT_SPEED at
+# MAX_AUDIO_BACKLOG_SECONDS (or FULL_SPEEDUP_BACKLOG_SECONDS when dropping is off).
 SPEEDUP_BACKLOG_SECONDS = _env_positive_float("SPEEDUP_BACKLOG_SECONDS", 2.0)
-# Last resort: if even the faster playout cannot keep up, the oldest unplayed
-# turns are dropped. Without this the lag grows forever.
-MAX_AUDIO_BACKLOG_SECONDS = _env_positive_float("MAX_AUDIO_BACKLOG_SECONDS", 10.0)
+FULL_SPEEDUP_BACKLOG_SECONDS = _env_positive_float("FULL_SPEEDUP_BACKLOG_SECONDS", 10.0)
+# Optional last resort: beyond this backlog the oldest unplayed turns are
+# skipped. 0 (the default) never skips anything: every translation is played
+# in order, however long the queue gets.
+MAX_AUDIO_BACKLOG_SECONDS = _env_nonnegative_float("MAX_AUDIO_BACKLOG_SECONDS", 0.0)
 # The ratio that actually decides whether the agent can keep up: seconds of
 # synthesised German per second of Arabic speech. Above 1.0 the backlog grows
 # no matter how fast the models are, so outliers are reported per turn.
@@ -1946,6 +1976,7 @@ class Pipeline:
         self._playout_backlog = 0.0
         self._backlog_warned = 0.0
         self._playing_turn: str | None = None
+        self._skipped_turns: set[str] = set()
         self._background: set[asyncio.Task] = set()
 
     def _spawn(self, coro) -> asyncio.Task:
@@ -2216,9 +2247,17 @@ class Pipeline:
     # -- stage 4: playout ---------------------------------------------------
 
     def _enqueue_playout(self, chunk: AudioChunk) -> None:
+        turn_id = chunk.turn.utterance_id
+        if turn_id in self._skipped_turns:
+            # The turn was skipped while its remaining chunks were still being
+            # synthesised; playing them now would speak half a sentence.
+            if chunk.last:
+                self._skipped_turns.discard(turn_id)
+                self._log_turn(chunk.turn)
+            return
         self._playout_backlog += chunk.samples.size / AUDIO_SAMPLE_RATE
         self.playout_queue.put_nowait(chunk)
-        if self._playout_backlog > MAX_AUDIO_BACKLOG_SECONDS:
+        if MAX_AUDIO_BACKLOG_SECONDS > 0 and self._playout_backlog > MAX_AUDIO_BACKLOG_SECONDS:
             self._drop_backlog()
 
     def _drop_backlog(self) -> None:
@@ -2256,6 +2295,8 @@ class Pipeline:
             if droppable:
                 dropped_seconds += sum(c.samples.size for c in chunks) / AUDIO_SAMPLE_RATE
                 dropped_turns.append(turn.utterance_id)
+                if not any(c.last for c in chunks):
+                    self._skipped_turns.add(turn.utterance_id)
                 continue
             kept.extend(chunks)
         for chunk in kept:
@@ -2270,7 +2311,7 @@ class Pipeline:
                 ", ".join(dropped_turns),
             )
             self._playout_backlog -= dropped_seconds
-        elif self._playout_backlog > MAX_AUDIO_BACKLOG_SECONDS:
+        elif self._playout_backlog > MAX_AUDIO_BACKLOG_SECONDS > 0:
             # Every enqueue re-checks the backlog, so warn only once per level.
             if self._playout_backlog > self._backlog_warned + 2.0:
                 self._backlog_warned = self._playout_backlog
@@ -2289,7 +2330,8 @@ class Pipeline:
         """
         if MAX_PLAYOUT_SPEED <= 1.0 or self._playout_backlog <= SPEEDUP_BACKLOG_SECONDS:
             return 1.0
-        span = max(MAX_AUDIO_BACKLOG_SECONDS - SPEEDUP_BACKLOG_SECONDS, 1e-6)
+        full_speed_at = MAX_AUDIO_BACKLOG_SECONDS or FULL_SPEEDUP_BACKLOG_SECONDS
+        span = max(full_speed_at - SPEEDUP_BACKLOG_SECONDS, 1e-6)
         share = min(1.0, (self._playout_backlog - SPEEDUP_BACKLOG_SECONDS) / span)
         return 1.0 + share * (MAX_PLAYOUT_SPEED - 1.0)
 
@@ -2309,12 +2351,21 @@ class Pipeline:
                         chunk.turn.first_audio_at = time.monotonic()
                     samples = chunk.samples
                     if speed > 1.0:
-                        chunk.turn.played_speed = max(chunk.turn.played_speed, speed)
-                        samples = await asyncio.to_thread(time_stretch, chunk.samples, speed)
-                    await self._stream_samples(samples)
-                    self._playout_backlog = max(
-                        0.0, self._playout_backlog - chunk.samples.size / AUDIO_SAMPLE_RATE
-                    )
+                        try:
+                            samples = await asyncio.to_thread(time_stretch, chunk.samples, speed)
+                            chunk.turn.played_speed = max(chunk.turn.played_speed, speed)
+                        except Exception:
+                            # Normal speed beats losing the whole chunk.
+                            logger.exception("Time-stretching failed; playing at normal speed")
+                            speed = 1.0
+                    try:
+                        await self._stream_samples(samples)
+                    finally:
+                        # Also on failure, or the leaked backlog would speed up
+                        # every later chunk for good.
+                        self._playout_backlog = max(
+                            0.0, self._playout_backlog - chunk.samples.size / AUDIO_SAMPLE_RATE
+                        )
                     if self._playout_backlog <= SPEEDUP_BACKLOG_SECONDS:
                         self._backlog_warned = 0.0
                 if chunk.last:
@@ -2326,6 +2377,8 @@ class Pipeline:
                     self._log_turn(chunk.turn)
             except Exception:
                 logger.exception("Audio playout failed")
+                if chunk.last:
+                    self._playing_turn = None
             finally:
                 self.playout_queue.task_done()
 
@@ -2640,8 +2693,10 @@ async def main() -> None:
         "on" if STREAM_TTS else "off",
         "on" if INTERIM_CAPTIONS else "off",
     )
-    logger.info("Catch-up: playout up to %.2fx from %.1f s backlog, turns dropped only beyond %.1f s",
-                MAX_PLAYOUT_SPEED, SPEEDUP_BACKLOG_SECONDS, MAX_AUDIO_BACKLOG_SECONDS)
+    logger.info("Catch-up: playout up to %.2fx from %.1f s backlog, %s",
+                MAX_PLAYOUT_SPEED, SPEEDUP_BACKLOG_SECONDS,
+                f"turns dropped only beyond {MAX_AUDIO_BACKLOG_SECONDS:.1f} s"
+                if MAX_AUDIO_BACKLOG_SECONDS > 0 else "turns are never dropped")
     if TRANSLATION_ENGINE == "llamacpp" and TRANSLATION_CONTEXT_TURNS:
         logger.info("Translation context: %d-%d previous turns (prefix-cache friendly)",
                     TRANSLATION_CONTEXT_TURNS, TRANSLATION_CONTEXT_TURNS * 2)

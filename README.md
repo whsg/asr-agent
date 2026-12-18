@@ -310,7 +310,7 @@ before resetting, and redact any credentials before sharing.
 | `GPU_CONCURRENCY` | `2` | Model calls per device; Kaggle dual-T4 profile uses `1` |
 | `MAX_PLAYOUT_SPEED` | `1.25` | Fastest catch-up tempo; pitch unchanged, `1` disables it |
 | `SPEEDUP_BACKLOG_SECONDS` | `2` | Unplayed audio at which the speed-up starts |
-| `MAX_AUDIO_BACKLOG_SECONDS` | `10` | Unplayed audio after which the agent skips whole queued turns |
+| `MAX_AUDIO_BACKLOG_SECONDS` | `0` | Unplayed audio after which the agent skips whole queued turns; `0` never skips (every translation is played in order) |
 | `MAX_GEN_TOKENS` | `448` | Runaway guard only; a warning is logged if a request ever hits it |
 | `MAX_UTTERANCE_SECONDS` | `12.0` | Longest utterance (seconds) sent to the ASR, then split |
 | `MIN_SENTENCE_SECONDS` | `2.5` | Below this much speech, a pause is treated as mid-sentence |
